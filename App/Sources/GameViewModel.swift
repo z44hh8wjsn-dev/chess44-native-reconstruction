@@ -57,6 +57,12 @@ public final class GameViewModel: ObservableObject {
     // MARK: Engine lifecycle
 
     public func startEngineIfNeeded() {
+        // Under hosted unit tests the test bundle lives in this app's process.
+        // SFUCIClient redirects the process stdio (fd 0/1) to its pipes, so
+        // an auto-started app engine would fight the tests' own SFUCIClient
+        // instances over the same fds and deadlock the handshake. Skip
+        // auto-start in that environment; tests drive their own clients.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
         #if canImport(NativeStockfishCore)
         guard controller == nil else { return }
         ensureController()
