@@ -123,7 +123,7 @@ typedef NS_OPTIONS(NSInteger, SFColorOptions) {
 @property (nonatomic, readonly) SFGameContext context;
 /// Sides controlled by the AI. Settable at any time; takes effect on the next notify.
 @property (nonatomic) SFColorOptions aiColors;
-@property (nonatomic, strong) SFControllerOptions options;
+@property (nonatomic, strong) SFControllerOptions *options;
 /// The engine client owned by this controller (started via startEngineWithEvalFilePath:).
 @property (nonatomic, strong, readonly) SFUCIClient *engineClient;
 /// Human-readable reason for the most recent refusal/failure (diagnostics; never nil after a rejection).
