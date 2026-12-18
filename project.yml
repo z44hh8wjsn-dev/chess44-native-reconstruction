@@ -18,10 +18,16 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: App/Sources
-    resources:
       - path: App/Resources
-    infoPlist:
+        type: group
+    info:
       path: App/Info.plist
+    postBuildScripts:
+      - name: Copy NNUE nets into app bundle root
+        script: |
+          for f in "$SRCROOT"/App/Resources/*.nnue; do
+            if [ -e "$f" ]; then cp "$f" "$TARGET_BUILD_DIR/$WRAPPER_NAME/"; fi
+          done
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.chess44.hostapp
