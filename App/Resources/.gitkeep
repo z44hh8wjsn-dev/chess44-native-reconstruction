@@ -1,0 +1,6 @@
+# Placeholder so App/Resources/ is tracked by git.
+# CI copies the Stockfish default NNUE net (nn-*.nnue, downloaded by
+# `make net` in build-stockfish-ios.sh) into this folder before running
+# XcodeGen, so the net ships inside the app bundle and is passed to
+# SFUCIClient as an absolute EvalFile path at runtime.
+# The .nnue binary itself is deliberately NOT committed (CI-generated).

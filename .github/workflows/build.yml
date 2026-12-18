@@ -1,10 +1,21 @@
-name: Build Stockfish iOS + NativeStockfish module
+# Build the standalone Chess44 Host app + Stockfish 19 and export an IPA.
+#
+# Genuine compile/test/archive/export on a real macOS runner (Apple silicon):
+#  1) Stockfish sf_19 built for device (arm64-apple-ios17.0) -> libstockfish.a
+#     + NativeStockfish module compile-verified (generic iOS destination).
+#  2) Stockfish sf_19 built for the simulator slice -> xcodebuild test runs
+#     the unit + real-engine tests in an iOS Simulator.
+#  3) Device library restored, host app archived (Release, arm64, iOS 17+),
+#     IPA exported (unsigned: CODE_SIGNING_ALLOWED=NO — sign with a personal
+#     certificate, e.g. AltStore/Sideloadly, before installing on a device).
+#  4) IPA structure verified and uploaded as a downloadable artifact with
+#     build logs and the test-result bundle.
+#
+# This builds a clean-room HOST app (see project.yml / App/). It is NOT the
+# original Chess.com app, whose Xcode project is unavailable, and it contains
+# no Chess.com code or assets. Stockfish is GPLv3 (see STOCKFISH-NATIVE.md).
 
-# Genuine compile verification on a real macOS runner (Apple silicon):
-#  1) builds official Stockfish sf_19 as libstockfish.a (arm64-apple-ios17.0)
-#  2) compiles the NativeStockfish SwiftPM module for iOS (generic destination)
-# No app target exists in this repo (original Chess.com project is unavailable);
-# this workflow verifies the delivered module + engine library compile and link.
+name: Build Chess44 Host IPA (Stockfish 19)
 
 on:
   push:
@@ -13,45 +24,203 @@ on:
 jobs:
   build:
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
-      - name: Toolchain info
-        run: |
-          sw_vers
-          xcodebuild -version
-          clang --version | head -2
-
-      - name: Build Stockfish 19 for iOS (arm64-apple-ios17.0)
+      - name: Toolchain + simulator info
         run: |
           set -o pipefail
-          bash NativeStockfish/build-stockfish-ios.sh 2>&1 | tee stockfish-build.log
+          {
+            sw_vers
+            xcodebuild -version
+            clang --version | head -2
+            echo "--- simulators ---"
+            xcrun simctl list devices available | head -40
+          } 2>&1 | tee toolchain.log
 
-      - name: Verify engine library
+      - name: Build Stockfish 19 for iOS device (arm64-apple-ios17.0)
         run: |
+          set -o pipefail
+          bash NativeStockfish/build-stockfish-ios.sh 2>&1 | tee stockfish-device-build.log
           ls -lh NativeStockfish/StockfishLib/
-          lipo -info NativeStockfish/StockfishLib/libstockfish.a || true
-          nm -C NativeStockfish/StockfishLib/libstockfish.a 2>/dev/null | grep -m1 "Stockfish::UCIEngine::loop" || echo "UCIEngine::loop symbol lookup done (see log)"
+          lipo -info NativeStockfish/StockfishLib/libstockfish.a
+          cp NativeStockfish/StockfishLib/libstockfish.a libstockfish-device.a
+          ls -lh NativeStockfish/StockfishLib/Stockfish-sf_19/src/*.nnue
 
-      - name: List schemes
-        run: xcodebuild -list -json > schemes.json 2>&1 || true; cat schemes.json | head -60
-
-      - name: Build NativeStockfish module for iOS
+      - name: Verify device engine library + build NativeStockfish module
         run: |
           set -o pipefail
+          nm -C NativeStockfish/StockfishLib/libstockfish.a 2>/dev/null | grep -m1 "Stockfish::UCIEngine::loop" | tee engine-symbol.log
           xcodebuild build -scheme NativeStockfish \
             -destination 'generic/platform=iOS' \
             -derivedDataPath .build-xcode 2>&1 | tee module-build.log
+          tail -5 module-build.log
 
-      - name: Upload build logs + engine library
+      - name: Stage NNUE net into app resources
+        run: |
+          set -o pipefail
+          mkdir -p App/Resources
+          cp NativeStockfish/StockfishLib/Stockfish-sf_19/src/nn-*.nnue App/Resources/
+          ls -lh App/Resources/
+          shasum -a 256 App/Resources/*.nnue | tee net-sha256.log
+
+      - name: Build Stockfish 19 for iOS simulator (arm64-apple-ios17.0-simulator)
+        run: |
+          set -o pipefail
+          SF_SLICE=simulator bash NativeStockfish/build-stockfish-ios.sh 2>&1 | tee stockfish-simulator-build.log
+          cp NativeStockfish/StockfishLib/libstockfish.a libstockfish-simulator.a
+          lipo -info NativeStockfish/StockfishLib/libstockfish.a
+
+      - name: Install XcodeGen and generate project
+        run: |
+          set -o pipefail
+          (command -v xcodegen >/dev/null && xcodegen --version) || brew install xcodegen
+          xcodegen generate --spec project.yml 2>&1 | tee xcodegen.log
+          ls -la Chess44Host.xcodeproj
+
+      - name: Pick an available iPhone simulator
+        run: |
+          SIM_NAME=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)
+          for rt, devs in d['devices'].items():
+              if 'iOS' not in rt: continue
+              iphones=[x['name'] for x in devs if x['name'].startswith('iPhone')]
+              if iphones:
+                  print(iphones[0]); sys.exit(0)
+          print('iPhone 16')")
+          echo "SIM_NAME=$SIM_NAME" >> "$GITHUB_ENV"
+          echo "Using simulator: $SIM_NAME"
+
+      - name: Run host app tests in simulator (real embedded Stockfish)
+        run: |
+          set -o pipefail
+          xcodebuild test -project Chess44Host.xcodeproj -scheme Chess44Host \
+            -destination "platform=iOS Simulator,name=$SIM_NAME" \
+            -derivedDataPath .build-sim \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee test.log
+          echo "test exit: ${PIPESTATUS[0]}"
+
+      - name: Collect test result bundle
+        if: always()
+        run: |
+          mkdir -p test-results
+          find .build-sim/Logs/Test -name '*.xcresult' -maxdepth 1 -exec cp -R {} test-results/ \; 2>/dev/null || true
+          ls -R test-results || true
+
+      - name: Restore device engine library
+        run: |
+          cp libstockfish-device.a NativeStockfish/StockfishLib/libstockfish.a
+          lipo -info NativeStockfish/StockfishLib/libstockfish.a | tee -a stockfish-device-build.log
+
+      - name: Archive Chess44 Host for iOS devices (Release, arm64)
+        run: |
+          set -o pipefail
+          xcodebuild archive -project Chess44Host.xcodeproj -scheme Chess44Host \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/Chess44Host.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            2>&1 | tee archive.log
+          ls -lh build/Chess44Host.xcarchive/Products/Applications/
+          ls -lh build/Chess44Host.xcarchive/Products/Applications/Chess44Host.app/ | head -30
+
+      - name: Export unsigned IPA
+        run: |
+          set -o pipefail
+          cat > ExportOptions.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>development</string>
+            <key>teamID</key><string></string>
+            <key>signingStyle</string><string>manual</string>
+            <key>signingCertificate</key><string></string>
+            <key>stripSwiftSymbols</key><false/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>provisioningProfiles</key><dict/>
+            <key>compileBitcode</key><false/>
+          </dict>
+          </plist>
+          PLIST
+          mkdir -p build/export
+          xcodebuild -exportArchive \
+            -archivePath build/Chess44Host.xcarchive \
+            -exportPath build/export \
+            -exportOptionsPlist ExportOptions.plist 2>&1 | tee export.log || echo "exportArchive failed (see export.log) — falling back to manual Payload packaging"
+          if [ -f build/export/Chess44Host.ipa ]; then
+            cp build/export/Chess44Host.ipa build/Chess44Host.ipa
+            echo "exportArchive produced build/Chess44Host.ipa"
+          else
+            echo "Manual unsigned IPA packaging: Payload/Chess44Host.app"
+            rm -rf build/Payload
+            mkdir -p build/Payload
+            cp -R build/Chess44Host.xcarchive/Products/Applications/Chess44Host.app build/Payload/
+            (cd build && zip -qr Chess44Host.ipa Payload)
+            echo "manual packaging done"
+          fi
+          ls -lh build/Chess44Host.ipa
+
+      - name: Verify IPA structure and contents
+        run: |
+          set -o pipefail
+          IPA=build/Chess44Host.ipa
+          test -s "$IPA" || { echo "IPA missing or empty" >&2; exit 1; }
+          unzip -l "$IPA" | tee ipa-structure.log | head -60
+          python3 - "$IPA" <<'PY'
+          import sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          names = z.namelist()
+          bad = z.testzip()
+          assert bad is None, f"corrupt entry: {bad}"
+          need = [
+              "Payload/Chess44Host.app/Chess44Host",
+              "Payload/Chess44Host.app/Info.plist",
+          ]
+          for n in need:
+              assert n in names, f"missing {n}"
+          nets = [n for n in names if n.endswith(".nnue")]
+          assert nets, "no .nnue net packaged in IPA"
+          total = sum(z.getinfo(n).file_size for n in names)
+          print(f"OK: {len(names)} entries, {total/1048576:.1f} MiB uncompressed, net(s): {nets}")
+          PY
+          rm -rf verify-app && mkdir verify-app && (cd verify-app && unzip -q ../build/Chess44Host.ipa)
+          APP=verify-app/Payload/Chess44Host.app
+          echo "--- Info.plist (bundle id / version / min iOS) ---"
+          plutil -p "$APP/Info.plist" | grep -E "CFBundleIdentifier|CFBundleShortVersionString|CFBundleVersion|MinimumOSVersion|CFBundleDisplayName" | tee ipa-info.log
+          lipo -info "$APP/Chess44Host" | tee -a ipa-info.log
+          ls -lh "$APP"/*.nnue | tee -a ipa-info.log
+          shasum -a 256 "$APP"/*.nnue | tee -a ipa-info.log
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Chess44Host-IPA
+          if-no-files-found: error
+          path: build/Chess44Host.ipa
+
+      - name: Upload build logs + test reports artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-outputs
+          name: build-logs-and-tests
           if-no-files-found: ignore
           path: |
-            stockfish-build.log
+            toolchain.log
+            stockfish-device-build.log
+            stockfish-simulator-build.log
+            engine-symbol.log
             module-build.log
-            schemes.json
-            NativeStockfish/StockfishLib/libstockfish.a
+            net-sha256.log
+            xcodegen.log
+            test.log
+            test-results
+            archive.log
+            export.log
+            ExportOptions.plist
+            ipa-structure.log
+            ipa-info.log
+            libstockfish-device.a

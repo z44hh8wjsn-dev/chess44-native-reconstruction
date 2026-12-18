@@ -1,0 +1,13 @@
+# Generated / CI-produced artifacts — never commit binaries built in CI.
+NativeStockfish/StockfishLib/
+.build-xcode/
+.build-sim/
+build/
+DerivedData/
+*.xcresult
+test-results/
+App/Resources/*.nnue
+libstockfish-*.a
+Chess44Host.xcodeproj/
+*.ipa
+*.log

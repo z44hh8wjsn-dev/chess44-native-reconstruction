@@ -102,3 +102,34 @@ contains a hard guard against the online live/daily flows (the
 `CHLiveChessClientDelegate` controllers). Automating moves in online/ranked play
 would be covert assistance against real opponents and is not implemented anywhere
 in this package.
+
+## Standalone host app + IPA build (new)
+
+This repository also contains a legitimate, clean-room **host application**
+(`App/`, generated `.xcodeproj` from the committed XcodeGen spec `project.yml`)
+built around the unchanged `NativeStockfish` integration above. It lets you
+produce an installable `.ipa` on GitHub Actions (macOS runner + Xcode 26):
+
+- **App:** `Chess44Host`, bundle ID `dev.chess44.hostapp`, iOS 17.0 minimum,
+  ARM64 device build. Original Swift chess model (`App/Sources/ChessModel.swift`,
+  full legal move generation + FEN) implementing `SFGameModel`; SwiftUI board
+  drawn entirely in code. **No Chess.com source code or assets are used** —
+  this is a standalone host app, not the Chess.com application (whose Xcode
+  project remains unavailable; see `MISSING-IMPLEMENTATIONS.md`).
+- **Engine:** official Stockfish `sf_19` built by
+  `NativeStockfish/build-stockfish-ios.sh`, statically linked; the default
+  NNUE net (`nn-1a298aa575a0.nnue`, fetched by Stockfish's own `make net`)
+  is staged into `App/Resources/` by CI and passed to `SFUCIClient` as the
+  `EvalFile` path (the same net is also embedded in `libstockfish.a` via
+  Stockfish's INCBIN, so the engine runs even without the external file).
+- **Modes:** Human vs AI (offline), Pass & Play, AI vs AI (offline),
+  Analysis (FEN load). Online/ranked play does not exist in this app, and
+  `StockfishAIController`'s hard offline-only guard is preserved as-is.
+- **CI:** `.github/workflows/build.yml` builds device + simulator Stockfish,
+  runs `Tests/` (rules perft counts + real-engine UCI/controller/stale-drop
+  tests) in an iOS Simulator, archives the Release app for physical devices,
+  exports an **unsigned** IPA (sign with a personal certificate — e.g.
+  AltStore/Sideloadly — before installing), verifies its structure, and
+  uploads it as the `Chess44Host-IPA` Actions artifact with logs/reports.
+  An IPA must only be claimed/downloaded from a run whose export step
+  actually succeeded; see `BUILD-RESULT.md` for the recorded run.
