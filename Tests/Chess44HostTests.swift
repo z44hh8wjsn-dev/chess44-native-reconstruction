@@ -131,7 +131,7 @@ final class Chess44HostEngineTests: XCTestCase {
     func testEngineBestmoveIsLegalPromotionPosition() async throws {
         let client = makeClient()
         defer { client.terminate() }
-        XCTAssertNil(try await start(client))
+        let _startError0 = try await start(client); XCTAssertNil(_startError0)
         let fen = "8/P7/8/8/8/8/k6K/8 w - - 0 1"
         let legal = Set(HostPosition.loadFEN(fen)!.legalMoves().map { $0.uci })
         let result = await bestMove(client, fen: fen, depth: 8)
@@ -146,7 +146,7 @@ final class Chess44HostEngineTests: XCTestCase {
     func testStopSearchCancelsAndNextRequestIsClean() async throws {
         let client = makeClient()
         defer { client.terminate() }
-        XCTAssertNil(try await start(client))
+        let _startError1 = try await start(client); XCTAssertNil(_startError1)
         // Long search, then stop it mid-flight.
         let opts = SFUCIOptions(); opts.depth = 24; opts.movetimeMs = 60_000
         let searchTask = Task { () -> (String?, String?, Error?) in
@@ -170,12 +170,12 @@ final class Chess44HostEngineTests: XCTestCase {
 
     func testTerminateThenRestart() async throws {
         let client = makeClient()
-        XCTAssertNil(try await start(client))
+        let _startError2 = try await start(client); XCTAssertNil(_startError2)
         let first = await bestMove(client, fen: HostPosition.startFEN, depth: 6)
         XCTAssertNotNil(first.best)
         client.terminate()
         XCTAssertFalse(client.isStarted)
-        XCTAssertNil(try await start(client))
+        let _startError3 = try await start(client); XCTAssertNil(_startError3)
         XCTAssertTrue(client.isStarted)
         let second = await bestMove(client, fen: HostPosition.startFEN, depth: 6)
         XCTAssertNil(second.error)
