@@ -1,0 +1,37 @@
+{
+  "generated": "2026-12-18",
+  "note": "Preserved backups. Hashes recomputed in the assembling environment with a pure-JS SHA-256 whose sanity vector sha256('abc') matched ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad. None of these files were modified by the native package build.",
+  "files": [
+    {
+      "path": "scratch/backups/chess44-recovered-source-backup.zip",
+      "also": "scratch/chess44-recovered-source.zip",
+      "bytes": 61253403,
+      "sha256": "db262d8420680bbd8a320632503df6d4d23aed9c56964367cfc73e0a67dc38f8",
+      "role": "Original recovered-source ZIP (untouched backup). Base material for the native investigation."
+    },
+    {
+      "path": "scratch/backups/chess44-stockfish-ai-v1.zip",
+      "bytes": 2488075,
+      "sha256": "e597089f623144bdf57d4228d884723c635227c9a288bb8961a31a7922b9cb29",
+      "role": "Superseded web prototype v1 backup. Not part of the native deliverable."
+    },
+    {
+      "path": "scratch/chess44-stockfish-ai.zip",
+      "bytes": 2500355,
+      "sha256": "a6d2ab8d917f25f3c0b0d4d704779657f6da4749e7583dbaf23706c6f362d294",
+      "role": "Superseded web prototype v2. Not part of the native deliverable."
+    },
+    {
+      "path": "scratch/message-attachments/com.chess.iphone_v4.10.44_und3fined.ipa",
+      "bytes": 216080078,
+      "entries": 6521,
+      "role": "Original input IPA (user-attached). Never modified."
+    }
+  ],
+  "stockfish_native_source": {
+    "tag": "sf_19",
+    "source_zip": "https://github.com/official-stockfish/Stockfish/archive/refs/tags/sf_19.zip",
+    "source_zip_bytes": 373314,
+    "note": "Official Stockfish 19 source archive downloaded for Makefile/entry-point verification. NNUE nets are not in the git archive; build-stockfish-ios.sh fetches them via Stockfish's own `make net` target."
+  }
+}

@@ -1,0 +1,263 @@
+// StockfishAIController.mm — AI player driving the recovered CHGame model API.
+//
+// Writes ONLY against SFGameModel (StockfishAIController.h), whose methods map
+// 1:1 onto recovered CHGame selectors. Every encoding the recovery could not
+// resolve (rank/file char basis, allLegalMoves element type, playerToMove /
+// result enum values) is handled here without guessing:
+//   * side-to-move comes from whiteToMove/blackToMove (recovered BOOLs),
+//   * UCI moves are first membership-checked against allLegalMoves LAN strings
+//     when the model provides them (basis-free string comparison),
+//   * the char API is probed at runtime over the candidate bases and the first
+//     basis the model itself validates is learned and reused — every move is
+//     still validated individually, and if no basis validates, nothing applies,
+//   * the position FEN is re-read immediately before applying; any change
+//     (human moved meanwhile, takeback, flip) aborts the application.
+//
+// COMPILE STATUS: not compiled in the assembling environment (no Mac/Xcode).
+// It depends only on Foundation + SFUCIClient — no Chess.com headers — so it
+// can be syntax-checked standalone on a Mac before entering the app target.
+
+#import "StockfishAIController.h"
+
+@implementation SFControllerOptions
+- (instancetype)init {
+    if (self = [super init]) {
+        _depth = 0;
+        _movetimeMs = 1000;
+        _skillLevel = 20;
+        _limitStrength = NO;
+        _elo = 2850;
+        _threads = 1;
+        _hashMB = 16;
+        _searchTimeoutSeconds = 15.0;
+        _moveDelaySeconds = 0.35;
+    }
+    return self;
+}
+@end
+
+// Candidate rank/file char bases, probed against the model's own validator.
+// (fileBase, rankBase): file 'a'==0 or file 'a'==97; rank '1'==0 or rank '1'==49.
+typedef struct { int fileBase; int rankBase; } SFSquareBasis;
+static const SFSquareBasis kCandidateBases[] = {
+    { 'a', '1' },  // file a-h, rank 1-8
+    { 0,   0   },  // file 0-7, rank 0-7
+    { 'a', 0   },  // mixed
+    { 0,   '1' },  // mixed
+};
+static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(kCandidateBases[0]);
+
+@interface StockfishAIController () {
+    NSUInteger _generation;       // advanced by cancel/terminate; stale replies dropped
+    BOOL _searchInFlight;
+    BOOL _hasLearnedBasis;
+    SFSquareBasis _learnedBasis;
+}
+@property (nonatomic, strong) SFUCIClient *engineClientInternal;
+@end
+
+@implementation StockfishAIController
+
+@synthesize engineClient = _engineClientInternal;
+
+- (instancetype)initWithGameModel:(id<SFGameModel>)gameModel context:(SFGameContext)context {
+    if (self = [super init]) {
+        _gameModel = gameModel;
+        _context = context;
+        _aiColors = SFColorOptionNone;
+        _options = [[SFControllerOptions alloc] init];
+        _engineClientInternal = [[SFUCIClient alloc] init];
+        _generation = 0;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [self terminateEngine];
+}
+
+- (BOOL)isSearchInFlight { return _searchInFlight; }
+
+- (void)startEngineWithEvalFilePath:(NSString *)evalFilePath
+                         completion:(void (^)(NSError *))completion {
+    void (^done)(NSError *) = completion ?: ^(NSError *e) {};
+    [_engineClientInternal startWithEvalFilePath:evalFilePath completion:done];
+}
+
+- (void)terminateEngine {
+    _generation++;                       // invalidate any in-flight reply
+    _searchInFlight = NO;
+    [_engineClientInternal stopSearch];
+    [_engineClientInternal terminate];
+}
+
+- (void)cancelPendingMove {
+    _generation++;                       // late bestmove (if any) is dropped
+    _searchInFlight = NO;
+    [_engineClientInternal stopSearch];
+}
+
+- (void)rejectWithReason:(NSString *)reason {
+    // Main-queue only by construction (all entry points hop to main first).
+    _lastRejectionReason = [reason copy];
+}
+
+- (void)notifyPositionChanged {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self notifyPositionChangedOnMain];
+    });
+}
+
+- (void)notifyPositionChangedOnMain {
+    id<SFGameModel> model = _gameModel;
+    if (!model) { [self rejectWithReason:@"no game model attached"]; return; }
+
+    // Hard offline-context guard: never search outside eligible contexts.
+    switch (_context) {
+        case SFGameContextVsComputerOffline:
+        case SFGameContextPassAndPlay:
+        case SFGameContextAnalysisBoard:
+            break;
+        case SFGameContextOnlineLiveOrDaily:
+            [self rejectWithReason:@"AI controller refused: online live/daily context"];
+            return;
+        case SFGameContextUnknown:
+        default:
+            [self rejectWithReason:@"AI controller refused: unknown game context"];
+            return;
+    }
+
+    if (_searchInFlight) return;                       // one AI move at a time
+    if (_aiColors == SFColorOptionNone) return;        // AI controls neither side
+    if ([model sf_isGameOver]) return;                 // result gate (glue-mapped)
+    if (![model sf_hasLegalMoves]) return;             // mate/stalemate gate
+
+    BOOL whiteToMove = [model sf_whiteToMove];
+    SFColorOptions turnBit = whiteToMove ? SFColorOptionWhite : SFColorOptionBlack;
+    if ((_aiColors & turnBit) == 0) return;            // human's turn — stay out
+
+    NSString *fen = [model sf_fenForCurrentPosition];
+    if (fen.length == 0) { [self rejectWithReason:@"model returned no FEN"]; return; }
+
+    SFControllerOptions *opts = _options;
+    SFUCIOptions *uciOpts = [[SFUCIOptions alloc] init];
+    uciOpts.depth = opts.depth;
+    uciOpts.movetimeMs = opts.movetimeMs;
+    uciOpts.skillLevel = opts.skillLevel;
+    uciOpts.limitStrength = opts.limitStrength;
+    uciOpts.elo = opts.elo;
+    uciOpts.threads = opts.threads;
+    uciOpts.hashMB = opts.hashMB;
+
+    NSUInteger generation = ++_generation;             // claim this search slot
+    _searchInFlight = YES;
+    __weak StockfishAIController *weakSelf = self;
+    NSString *fenSnapshot = [fen copy];
+
+    [_engineClientInternal requestBestMoveForFEN:fenSnapshot
+                                         options:uciOpts
+                                          newGame:NO
+                                   timeoutSeconds:opts.searchTimeoutSeconds
+                                       completion:^(NSString *bestmoveUCI, NSString *ponderUCI, NSError *error) {
+        // SFUCIClient already delivers on the main queue.
+        StockfishAIController *selfStrong = weakSelf;
+        if (!selfStrong) return;
+        selfStrong->_searchInFlight = NO;
+        if (generation != selfStrong->_generation) return;   // cancelled meanwhile
+        if (error) {
+            [selfStrong rejectWithReason:[NSString stringWithFormat:@"engine error: %@", error.localizedDescription]];
+            return;
+        }
+        // Optional watchability pause, still generation-guarded.
+        NSTimeInterval delay = selfStrong->_options.moveDelaySeconds;
+        if (delay > 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                StockfishAIController *s = weakSelf;
+                if (!s || generation != s->_generation) return;
+                [s applyBestmove:bestmoveUCI fenSnapshot:fenSnapshot];
+            });
+        } else {
+            [selfStrong applyBestmove:bestmoveUCI fenSnapshot:fenSnapshot];
+        }
+    }];
+}
+
+- (void)applyBestmove:(NSString *)uci fenSnapshot:(NSString *)fenSnapshot {
+    id<SFGameModel> model = _gameModel;
+    if (!model) { [self rejectWithReason:@"no game model attached"]; return; }
+
+    // (1) Parse UCI coordinate move: [a-h][1-8][a-h][1-8][qrbn]?
+    const char *s = [uci UTF8String];
+    if (!s || strlen(s) < 4 || strlen(s) > 5) {
+        [self rejectWithReason:[NSString stringWithFormat:@"unparseable engine move '%@'", uci]];
+        return;
+    }
+    char sf = s[0], sr = s[1], df = s[2], dr = s[3];
+    char pp = (strlen(s) == 5) ? s[4] : 0;
+    BOOL shapeOK = (sf >= 'a' && sf <= 'h') && (sr >= '1' && sr <= '8') &&
+                   (df >= 'a' && df <= 'h') && (dr >= '1' && dr <= '8') &&
+                   (pp == 0 || pp == 'q' || pp == 'r' || pp == 'b' || pp == 'n');
+    if (!shapeOK) {
+        [self rejectWithReason:[NSString stringWithFormat:@"malformed engine move '%@'", uci]];
+        return;
+    }
+
+    // (2) Position must be unchanged since the search started (stale-move guard).
+    NSString *nowFen = [model sf_fenForCurrentPosition];
+    if (![nowFen isEqualToString:fenSnapshot]) {
+        [self rejectWithReason:@"position changed during search; move dropped"];
+        return;
+    }
+    if ([model sf_isGameOver] || ![model sf_hasLegalMoves]) return;
+
+    // (3) Legal-set membership when the model exposes LAN strings (basis-free).
+    NSArray<NSString *> *legal = [model sf_allLegalMovesLAN];
+    if (legal != nil && ![legal containsObject:uci]) {
+        [self rejectWithReason:[NSString stringWithFormat:@"engine move '%@' not in model's legal moves", uci]];
+        return;
+    }
+
+    // (4) Char-basis resolution against the model's own validator.
+    //     Learned basis first, then the remaining candidates. Fail closed.
+    SFSquareBasis chosen; BOOL foundBasis = NO;
+    if (_hasLearnedBasis) {
+        if ([self validateWithBasis:_learnedBasis sf:sf sr:sr df:df dr:dr]) { chosen = _learnedBasis; foundBasis = YES; }
+    }
+    if (!foundBasis) {
+        for (NSUInteger i = 0; i < kCandidateBasisCount; i++) {
+            SFSquareBasis b = kCandidateBases[i];
+            if (_hasLearnedBasis && b.fileBase == _learnedBasis.fileBase && b.rankBase == _learnedBasis.rankBase) continue;
+            if ([self validateWithBasis:b sf:sf sr:sr df:df dr:dr]) { chosen = b; foundBasis = YES; break; }
+        }
+    }
+    if (!foundBasis) {
+        [self rejectWithReason:[NSString stringWithFormat:@"model validated no rank/file basis for '%@'; move dropped", uci]];
+        return;
+    }
+    _learnedBasis = chosen;
+    _hasLearnedBasis = YES;
+
+    // (5) Apply through the model's existing animated path. BOOL is authoritative.
+    char csr = (char)(sr - chosen.rankBase), csf = (char)(sf - chosen.fileBase);
+    char cdr = (char)(dr - chosen.rankBase), cdf = (char)(df - chosen.fileBase);
+    BOOL applied = [model sf_applyMoveFromRank:csr file:csf destRank:cdr file:cdf promotedPiece:pp];
+    if (!applied) {
+        [self rejectWithReason:[NSString stringWithFormat:@"model rejected applying '%@'", uci]];
+        return;
+    }
+    _lastRejectionReason = nil;
+
+    // (6) AI-vs-AI / chained turns: if it is still an AI color to move, go again.
+    //     Guarded by the same checks in notifyPositionChangedOnMain.
+    [self notifyPositionChangedOnMain];
+}
+
+- (BOOL)validateWithBasis:(SFSquareBasis)basis sf:(char)sf sr:(char)sr df:(char)df dr:(char)dr {
+    id<SFGameModel> model = _gameModel;
+    if (!model) return NO;
+    return [model sf_isValidMoveFromRank:(char)(sr - basis.rankBase) file:(char)(sf - basis.fileBase)
+                                destRank:(char)(dr - basis.rankBase)   file:(char)(df - basis.fileBase)];
+}
+
+@end
