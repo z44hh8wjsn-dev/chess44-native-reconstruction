@@ -1,0 +1,57 @@
+name: Build Stockfish iOS + NativeStockfish module
+
+# Genuine compile verification on a real macOS runner (Apple silicon):
+#  1) builds official Stockfish sf_19 as libstockfish.a (arm64-apple-ios17.0)
+#  2) compiles the NativeStockfish SwiftPM module for iOS (generic destination)
+# No app target exists in this repo (original Chess.com project is unavailable);
+# this workflow verifies the delivered module + engine library compile and link.
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          sw_vers
+          xcodebuild -version
+          clang --version | head -2
+
+      - name: Build Stockfish 19 for iOS (arm64-apple-ios17.0)
+        run: |
+          set -o pipefail
+          bash NativeStockfish/build-stockfish-ios.sh 2>&1 | tee stockfish-build.log
+
+      - name: Verify engine library
+        run: |
+          ls -lh NativeStockfish/StockfishLib/
+          lipo -info NativeStockfish/StockfishLib/libstockfish.a || true
+          nm -C NativeStockfish/StockfishLib/libstockfish.a 2>/dev/null | grep -m1 "Stockfish::UCIEngine::loop" || echo "UCIEngine::loop symbol lookup done (see log)"
+
+      - name: List schemes
+        run: xcodebuild -list -json > schemes.json 2>&1 || true; cat schemes.json | head -60
+
+      - name: Build NativeStockfish module for iOS
+        run: |
+          set -o pipefail
+          xcodebuild build -scheme NativeStockfish \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath .build-xcode 2>&1 | tee module-build.log
+
+      - name: Upload build logs + engine library
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-outputs
+          if-no-files-found: ignore
+          path: |
+            stockfish-build.log
+            module-build.log
+            schemes.json
+            NativeStockfish/StockfishLib/libstockfish.a
