@@ -40,3 +40,67 @@ not launched).
 
 Next verification step (optional, needs an app/test target): `xcodebuild test` on an
 iOS Simulator destination exercising SFUCIClient start → bestmove → stop/restart.
+
+---
+
+# IPA build — VERIFIED SUCCESS on GitHub Actions macOS runner (2026-12-18)
+
+- Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50334469725
+  (attempt 1, head commit `6868397`; artifact `Chess44Host-IPA`, 151.0 MB, plus
+  `build-logs-and-tests` artifact with full logs of every step and the xcresult bundle)
+- Runner/toolchain: macOS (Apple silicon), **Xcode 26.6**, **iPhoneOS 26.5 SDK** (`macos-latest`)
+- App: **Chess44Host** (clean-room host app in `App/` + `project.yml` — NOT the Chess.com app;
+  no Chess.com code or assets. The original Chess.com Xcode project is unavailable, see above.)
+- Bundle identifier: `dev.chess44.hostapp` · Version 1.0 (1) · **Minimum iOS 17.0** · **ARM64** (`lipo`: non-fat arm64)
+- Engine: official Stockfish `sf_19` built for `arm64-apple-ios17.0` (device) and
+  `arm64-apple-ios17.0-simulator`; net `nn-1a298aa575a0.nnue` (94 MiB,
+  SHA-256 `1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2`) staged into
+  `App/Resources/`, copied into the `.app` root, and passed to SFUCIClient as `EvalFile`
+  (the identical net is also embedded in `libstockfish.a` via Stockfish's INCBIN).
+- Export: `xcodebuild -exportArchive` rejected the generated ExportOptions.plist format in
+  this toolchain, so the workflow's documented fallback ran: manual unsigned packaging
+  (`Payload/Chess44Host.app` zipped to `Chess44Host.ipa`, 151 MB). **The IPA is unsigned**
+  (`CODE_SIGNING_ALLOWED=NO`) — sign with a personal certificate (AltStore/Sideloadly/Xcode
+  personal team) before installing on a physical device.
+- IPA verified in CI after export: zip integrity OK, 6 entries / 188.7 MiB uncompressed:
+  `Payload/Chess44Host.app/Chess44Host` (99,316,840 B), `.../nn-1a298aa575a0.nnue` (98,511,183 B,
+  SHA-256 matches the staged net), `Info.plist`, `PkgInfo`.
+
+## Automated tests — 13/13 passed in iOS Simulator (iPhone 17 Pro, OS 26.5)
+
+Rules (`Chess44HostRulesTests`, 7 tests): perft startpos d3=8902, Kiwipete d2=2039,
+en-passant/pin position d3=2812, promotions/castling Position 4 d1=6/d2=264 (wiki values),
+FEN round-trip + move application, fool's-mate checkmate, castling-through-check illegality.
+
+Engine (`Chess44HostEngineTests`, 6 tests, real embedded Stockfish 19 over UCI):
+start + legal bestmove from startpos; legal bestmove in a promotion position;
+`stopSearch` cancels cleanly and the next request is unaffected (stale bestmove drained);
+`terminate` → restart works; controller AI reply + AI-vs-AI chain advances ≥4 plies;
+a move played while the engine is searched is never overwritten by the stale engine reply
+(position-changed guard).
+
+## Defects found by the real toolchain during IPA bring-up (all fixed + pushed)
+
+1. `grep -m1` SIGPIPE under `pipefail` failed the symbol-check step → `|| true`.
+2. Swift: `var piece(at:)` invalid (vars take no parameters) → function.
+3. Swift: `await` inside `XCTAssertNil` autoclosure → hoisted to locals.
+4. XcodeGen 2.49: keys renamed — `info:` (not `infoPlist:`), resources via
+   `sources: [{path: App/Resources, type: group}]` + NNUE copy script phase.
+5. Test bug: perft Position 4 FEN string had an invalid piece letter → corrected to the
+   Chess Programming Wiki FEN (perft 6/264/9467).
+6. **SFUCIClient.terminate() deadlock**: reader thread was joined before closing the
+   parent's stdout-pipe write end, so it never saw EOF (`getline` blocked forever).
+   Fixed close order in `SFUCIClient.mm`.
+7. Hosted-test hang: app auto-started its engine on launch, so two SFUCIClients fought
+   over the process stdio redirection → skip auto-start under XCTest.
+8. Two runs were cancelled before any runner was assigned (macOS pool provisioning);
+   `rerun-failed-jobs` recovered them. Runner label remains `macos-latest`.
+
+## Remaining limitations
+
+- Standalone clean-room host app only — not the original Chess.com application
+  (original project/sources unavailable from the IPA; nothing proprietary is included).
+- IPA is unsigned by construction (no signing identity on CI runners): requires personal
+  signing to install on a physical device. Simulator launch/gameplay is verified via the
+  hosted tests above; physical-device install, UI soak, and memory profiling are not run.
+- Stockfish is GPLv3 — see `STOCKFISH-NATIVE.md` before distributing the binary.
