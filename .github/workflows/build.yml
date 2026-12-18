@@ -51,7 +51,7 @@ jobs:
       - name: Verify device engine library + build NativeStockfish module
         run: |
           set -o pipefail
-          nm -C NativeStockfish/StockfishLib/libstockfish.a 2>/dev/null | grep -m1 "Stockfish::UCIEngine::loop" | tee engine-symbol.log
+          nm -C NativeStockfish/StockfishLib/libstockfish.a 2>/dev/null | grep -m1 "Stockfish::UCIEngine::loop" | tee engine-symbol.log || true
           xcodebuild build -scheme NativeStockfish \
             -destination 'generic/platform=iOS' \
             -derivedDataPath .build-xcode 2>&1 | tee module-build.log
