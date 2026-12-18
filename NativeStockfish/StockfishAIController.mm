@@ -52,13 +52,14 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
     BOOL _searchInFlight;
     BOOL _hasLearnedBasis;
     SFSquareBasis _learnedBasis;
+    SFUCIClient *_engineClientInternal; // backing ivar for readonly `engineClient`
 }
-@property (nonatomic, strong) SFUCIClient *engineClientInternal;
 @end
 
 @implementation StockfishAIController
 
-@synthesize engineClient = _engineClientInternal;
+// Manual getter for the readonly `engineClient` property (backing ivar above).
+- (SFUCIClient *)engineClient { return _engineClientInternal; }
 
 - (instancetype)initWithGameModel:(id<SFGameModel>)gameModel context:(SFGameContext)context {
     if (self = [super init]) {
