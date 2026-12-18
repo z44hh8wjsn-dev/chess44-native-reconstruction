@@ -406,7 +406,7 @@ public final class ChessModel: NSObject, ObservableObject {
     public var plyCount: Int { moveHistory.count }
     public var fen: String { position.fen() }
     public var whiteToMove: Bool { position.whiteToMove }
-    public var piece(at square: Int) -> HostPiece? { position.board[square] }
+    public func piece(at square: Int) -> HostPiece? { position.board[square] }
     public var legalMoves: [HostMove] { position.legalMoves() }
 
     public func reset() {
