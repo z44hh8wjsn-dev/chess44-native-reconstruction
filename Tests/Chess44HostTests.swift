@@ -49,7 +49,7 @@ final class Chess44HostRulesTests: XCTestCase {
     }
 
     func testPerftPromotionsAndCastling() {
-        let pos = HostPosition.loadFEN("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/j1p5/RQbqk2r w KQkq - 0 1")!
+        let pos = HostPosition.loadFEN("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1")!
         XCTAssertEqual(pos.perft(depth: 1), 6)
         XCTAssertEqual(pos.perft(depth: 2), 264)
     }
