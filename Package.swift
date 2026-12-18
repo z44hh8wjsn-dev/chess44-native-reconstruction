@@ -14,25 +14,28 @@
 // below). On a Mac: `./NativeStockfish/build-stockfish-ios.sh && swift build`
 // verifies the module. Unsafe linker flags are used because the static
 // library is a local build artifact; intentional for a verification manifest.
+//
+// Layout note (learned from a real macOS CI failure): SwiftPM targets cannot
+// mix Swift and Objective-C++ sources ("mixed language source files"), so
+// the ObjC++ core lives in NativeStockfishCore and the Swift facade in
+// NativeStockfish, which depends on it.
 import PackageDescription
 
 let package = Package(
     name: "NativeStockfish",
     platforms: [.iOS(.v17)],
     products: [
-        .library(name: "NativeStockfish", targets: ["NativeStockfish"])
+        .library(name: "NativeStockfish", targets: ["NativeStockfish", "NativeStockfishCore"])
     ],
     targets: [
         .target(
-            name: "NativeStockfish",
+            name: "NativeStockfishCore",
             path: "NativeStockfish",
             sources: [
                 "SFUCIClient.mm",
                 "StockfishAIController.mm",
-                "StockfishAIControllerSwift.swift",
             ],
-            // Public headers live in NativeStockfish/include/ (SwiftPM layouts:
-            // the Target initializer has no `headers:` argument).
+            // Public headers live in NativeStockfish/include/ (SwiftPM layout).
             cxxSettings: [
                 .headerSearchPath("StockfishLib/Stockfish-sf_19/src"),
                 .define("USE_POPCNT"),
@@ -46,7 +49,15 @@ let package = Package(
                 ]),
                 .linkedLibrary("c++"),
             ]
-        )
+        ),
+        .target(
+            name: "NativeStockfish",
+            dependencies: ["NativeStockfishCore"],
+            path: "NativeStockfishSwift",
+            sources: [
+                "StockfishAIControllerSwift.swift",
+            ]
+        ),
     ],
     cxxLanguageStandard: .cxx17
 )
