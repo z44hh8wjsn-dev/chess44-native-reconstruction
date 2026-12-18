@@ -234,6 +234,14 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
     }
     if (_engineThread.joinable()) _engineThread.join();
     if (cmdFd >= 0) { close(cmdFd); _cmdWriteFd = -1; }
+    // The engine thread is gone, so closing the parent copies of its pipe
+    // ends is now race-free — and closing the stdout write end is what lets
+    // the reader thread observe EOF and finish. Joining the reader before
+    // this close would deadlock (the reader blocks in getline forever).
+    [_cond lock];
+    if (_engineStdinReadFd >= 0) { close(_engineStdinReadFd); _engineStdinReadFd = -1; }
+    if (_engineStdoutWriteFd >= 0) { close(_engineStdoutWriteFd); _engineStdoutWriteFd = -1; }
+    [_cond unlock];
     if (_readerThread.joinable()) _readerThread.join();
     [_cond lock];
     _started = NO; _outReadFd = -1;
