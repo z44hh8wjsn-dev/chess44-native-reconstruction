@@ -31,10 +31,8 @@ let package = Package(
                 "StockfishAIController.mm",
                 "StockfishAIControllerSwift.swift",
             ],
-            headers: [
-                "SFUCIClient.h",
-                "StockfishAIController.h",
-            ],
+            // Public headers live in NativeStockfish/include/ (SwiftPM layouts:
+            // the Target initializer has no `headers:` argument).
             cxxSettings: [
                 .headerSearchPath("StockfishLib/Stockfish-sf_19/src"),
                 .define("USE_POPCNT"),
@@ -50,5 +48,5 @@ let package = Package(
             ]
         )
     ],
-    cxxLanguageStandard: .c++17
+    cxxLanguageStandard: .cxx17
 )
