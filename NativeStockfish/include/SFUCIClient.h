@@ -6,6 +6,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// Errors produced by SFUCIClient. Domain: @"SFUCIClientErrorDomain".
+extern NSString *const SFUCIClientErrorDomain;
 typedef NS_ERROR_ENUM(SFUCIClientErrorDomain, SFUCIClientError) {
     SFUCIClientErrorNotStarted = 1,   // startWithEvalFilePath:completion: has not succeeded
     SFUCIClientErrorEngineBusy = 2,   // a search is already in flight (one search at a time)
