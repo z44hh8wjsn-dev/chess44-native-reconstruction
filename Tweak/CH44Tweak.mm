@@ -178,7 +178,7 @@ static id CH44GameFromObject(id obj) {
     }
     // Game-shaped facade: the board view itself forwards FEN + legal moves
     // (CHBoardView does; coach boards likely follow the same pattern).
-    if ([obj respondsToSelector:fenSel] &&
+    if ([obj isKindOfClass:[UIView class]] && [obj respondsToSelector:fenSel] &&
         [obj respondsToSelector:NSSelectorFromString(@"allLegalMoves")]) return obj;
     return nil;
 }
@@ -205,10 +205,16 @@ static id CH44GameFromIvars(id obj) {
             const char *name = ivar_getName(iv);
             BOOL nameMatch = name && [[NSString stringWithUTF8String:name] localizedCaseInsensitiveContainsString:@"game"];
             if (!typeMatch && !nameMatch) continue;
+            // object_getIvar is only valid for object-typed ivars; primitive
+            // ivars (e.g. BOOL _gameOver, int _gameMode) would return a
+            // garbage pointer and crash on the next message send.
+            if (!type || type[0] != '@') continue;
             id val = object_getIvar(obj, iv);
             if (!val) continue;
-            if (gameCls && [val isKindOfClass:gameCls]) return val;
-            if ([val respondsToSelector:fenSel]) return val;
+            @try {
+                if (gameCls && [val isKindOfClass:gameCls]) return val;
+                if ([val respondsToSelector:fenSel]) return val;
+            } @catch (id e) { continue; }
         }
         free(ivars);
         cls = class_getSuperclass(cls);
@@ -584,7 +590,7 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
     [panel addGestureRecognizer:panelPan];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, panel.frame.size.width - 32, 24)];
-    title.text = @"Chess44 AI v4 — offline only";
+    title.text = @"Chess44 AI v5 — offline only";
     title.font = [UIFont boldSystemFontOfSize:16];
     [panel addSubview:title];
 
@@ -741,7 +747,7 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
     if (!board) {
         if (self.controller || self.gameObj) [self teardownController];
         self.boardView = nil; self.gameObj = nil;
-        [self setStatus:[NSString stringWithFormat:@"No game board found. v4 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@",
+        [self setStatus:[NSString stringWithFormat:@"No game board found. v5 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-"]];
         return;
@@ -749,7 +755,7 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
     self.boardView = board;
     id game = CH44GameInResponderChain(board);
     if (!game) {
-        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v4 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@",
+        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v5 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-"]];
         return;
