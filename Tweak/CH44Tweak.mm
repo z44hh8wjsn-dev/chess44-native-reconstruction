@@ -22,6 +22,8 @@
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <string.h>
+#import <stdlib.h>
 
 #import "SFUCIClient.h"
 #import "StockfishAIController.h"
@@ -174,6 +176,43 @@ static id CH44GameFromObject(id obj) {
         if (gameCls && [v isKindOfClass:gameCls]) return v;
         if ([v respondsToSelector:fenSel]) return v; // CHGame-shaped fallback
     }
+    // Game-shaped facade: the board view itself forwards FEN + legal moves
+    // (CHBoardView does; coach boards likely follow the same pattern).
+    if ([obj respondsToSelector:fenSel] &&
+        [obj respondsToSelector:NSSelectorFromString(@"allLegalMoves")]) return obj;
+    return nil;
+}
+
+// Ivar scan: the game must be stored somewhere on the board/VC; find it by
+// declared type (@"CHGame") or by a *game* ivar name holding a FEN-shaped
+// object, regardless of property names. Scanned objects are memoised per
+// discovery pass (CH44IvarScanned is reset in CH44FindBoardView).
+static NSMutableSet *CH44IvarScanned = nil;
+
+static id CH44GameFromIvars(id obj) {
+    if (!obj || [CH44IvarScanned containsObject:obj]) return nil;
+    [CH44IvarScanned addObject:obj];
+    Class gameCls = NSClassFromString(@"CHGame");
+    SEL fenSel = NSSelectorFromString(@"fenForCurrentPosition:flipped:");
+    Class cls = [obj class];
+    while (cls && cls != [NSObject class]) {
+        unsigned int count = 0;
+        Ivar *ivars = class_copyIvarList(cls, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            Ivar iv = ivars[i];
+            const char *type = ivar_getTypeEncoding(iv);
+            BOOL typeMatch = type && strstr(type, "CHGame") != NULL;
+            const char *name = ivar_getName(iv);
+            BOOL nameMatch = name && [[NSString stringWithUTF8String:name] localizedCaseInsensitiveContainsString:@"game"];
+            if (!typeMatch && !nameMatch) continue;
+            id val = object_getIvar(obj, iv);
+            if (!val) continue;
+            if (gameCls && [val isKindOfClass:gameCls]) return val;
+            if ([val respondsToSelector:fenSel]) return val;
+        }
+        free(ivars);
+        cls = class_getSuperclass(cls);
+    }
     return nil;
 }
 
@@ -182,6 +221,10 @@ static id CH44GameInResponderChain(id start) {
     while (r) {
         id g = CH44GameFromObject(r);
         if (g) return g;
+        if (r == start || [r isKindOfClass:[UIViewController class]]) {
+            g = CH44GameFromIvars(r);
+            if (g) return g;
+        }
         r = [r nextResponder];
     }
     return nil;
@@ -202,6 +245,21 @@ static void CH44CollectViews(UIView *root, NSMutableArray *out) {
 // failures are self-describing in a screenshot (no console access needed).
 static int CH44DiagWindows = 0, CH44DiagViews = 0, CH44DiagExact = 0;
 static int CH44DiagBoardNamed = 0, CH44DiagGameChains = 0, CH44DiagGameVCs = 0;
+static NSString *CH44DiagBoardClasses = nil;
+static NSString *CH44DiagVCClasses = nil;
+
+static NSString *CH44TopClassNames(NSDictionary *counts, int limit) {
+    if (!counts.count) return @"-";
+    NSArray *sorted = [[counts allKeys] sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        return [counts[b] compare:counts[a]];
+    }];
+    NSMutableArray *parts = [NSMutableArray array];
+    for (NSString *k in sorted) {
+        if ((int)parts.count >= limit) break;
+        [parts addObject:[NSString stringWithFormat:@"%@x%@", k, counts[k]]];
+    }
+    return [parts componentsJoinedByString:@" "];
+}
 
 static void CH44CollectViewControllers(UIViewController *vc, NSMutableArray *out) {
     if (!vc || [out containsObject:vc]) return;
@@ -215,6 +273,10 @@ static id CH44FindBoardView(void) {
     Class gameVCCls = NSClassFromString(@"CHGameViewController");
     CH44DiagWindows = CH44DiagViews = CH44DiagExact = 0;
     CH44DiagBoardNamed = CH44DiagGameChains = CH44DiagGameVCs = 0;
+    CH44DiagBoardClasses = nil;
+    CH44DiagVCClasses = nil;
+    if (!CH44IvarScanned) CH44IvarScanned = [NSMutableSet set];
+    [CH44IvarScanned removeAllObjects];
 
     // All windows: app list + every scene's windows + delegate window.
     // (LiveContainer multitask hosting may not surface guest windows in
@@ -243,6 +305,27 @@ static id CH44FindBoardView(void) {
         CH44CollectViewControllers(w.rootViewController, vcs);
     }
     CH44DiagViews = (int)all.count;
+    {
+        NSMutableDictionary *boardCounts = [NSMutableDictionary dictionary];
+        for (id v in all) {
+            NSString *nm = NSStringFromClass([v class]);
+            if ([nm localizedCaseInsensitiveContainsString:@"board"]) {
+                boardCounts[nm] = @([boardCounts[nm] intValue] + 1);
+            }
+        }
+        CH44DiagBoardClasses = CH44TopClassNames(boardCounts, 6);
+        NSMutableDictionary *vcCounts = [NSMutableDictionary dictionary];
+        for (id vc in vcs) {
+            NSString *nm = NSStringFromClass([vc class]);
+            NSString *low = [nm lowercaseString];
+            if ([low containsString:@"game"] || [low containsString:@"coach"] ||
+                [low containsString:@"lesson"] || [low containsString:@"board"] ||
+                [low containsString:@"play"]) {
+                vcCounts[nm] = @([vcCounts[nm] intValue] + 1);
+            }
+        }
+        CH44DiagVCClasses = CH44TopClassNames(vcCounts, 6);
+    }
 
     id exact = nil;
     id boardNamedNoGame = nil;
@@ -501,7 +584,7 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
     [panel addGestureRecognizer:panelPan];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, panel.frame.size.width - 32, 24)];
-    title.text = @"Chess44 AI v3 — offline only";
+    title.text = @"Chess44 AI v4 — offline only";
     title.font = [UIFont boldSystemFontOfSize:16];
     [panel addSubview:title];
 
@@ -658,15 +741,17 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
     if (!board) {
         if (self.controller || self.gameObj) [self teardownController];
         self.boardView = nil; self.gameObj = nil;
-        [self setStatus:[NSString stringWithFormat:@"No game board found. v3 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d",
-                         CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs]];
+        [self setStatus:[NSString stringWithFormat:@"No game board found. v4 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@",
+                         CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
+                         CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-"]];
         return;
     }
     self.boardView = board;
     id game = CH44GameInResponderChain(board);
     if (!game) {
-        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v3 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d",
-                         CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs]];
+        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v4 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@",
+                         CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
+                         CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-"]];
         return;
     }
 
