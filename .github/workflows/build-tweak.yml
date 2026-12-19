@@ -67,10 +67,9 @@ jobs:
       - name: Ad-hoc sign dylib (reserve signature slot for on-device re-signing)
         run: |
           set -o pipefail
-          # codesign_allocate requires an explicit per-arch signature size.
-          # ~0.7MB of CodeDirectory hashes for a 75MB binary; allocate 4MB.
-          xcrun codesign_allocate -i Chess44Tweak.dylib -a arm64 $((4*1024*1024)) -o Chess44Tweak.signed.dylib
-          mv Chess44Tweak.signed.dylib Chess44Tweak.dylib
+          # codesign allocates the correct signature size itself. (Manually
+          # pre-allocating via codesign_allocate produced a malformed slot:
+          # "invalid or unsupported format for signature" — verified in CI.)
           xcrun codesign --force --sign - --timestamp=none Chess44Tweak.dylib 2>&1 | tee sign.log
           xcrun codesign --verify Chess44Tweak.dylib && echo "adhoc signature OK" | tee -a sign.log
 
