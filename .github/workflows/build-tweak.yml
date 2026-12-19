@@ -3,9 +3,14 @@
 #
 # Builds official Stockfish sf_19 for arm64-apple-ios17.0, compiles
 # SFUCIClient + StockfishAIController + Tweak/CH44Tweak.mm into a single
-# unsigned arm64 .dylib, verifies it, and uploads it as an artifact.
-# The resulting dylib is signed by the user's own sideloading tool at
-# install time. No Chess.com binary or assets are involved in this build;
+# arm64 .dylib, ad-hoc signs it, verifies it, and uploads it as an artifact.
+# The ad-hoc signature is NOT the final trust anchor: it reserves the
+# LC_CODE_SIGNATURE slot that on-device re-signers (LiveContainer's
+# Security.framework signer, AltStore/Sideloadly) need to sign into.
+# A bare clang++ -dynamiclib build has no signature slot, and on-device
+# signers then fail, leaving dyld with "missing code signature".
+# Final signing is done by the user's own sideloading tool at install time.
+# No Chess.com binary or assets are involved in this build;
 # see Tweak/README.md (injection is a local, personal-use step).
 
 name: Build Chess44 Tweak dylib
@@ -59,12 +64,21 @@ jobs:
             2>&1 | tee tweak-build.log
           ls -lh Chess44Tweak.dylib
 
+      - name: Ad-hoc sign dylib (reserve signature slot for on-device re-signing)
+        run: |
+          set -o pipefail
+          xcrun codesign_allocate -i Chess44Tweak.dylib -o Chess44Tweak.signed.dylib
+          mv Chess44Tweak.signed.dylib Chess44Tweak.dylib
+          xcrun codesign --force --sign - --timestamp=none Chess44Tweak.dylib 2>&1 | tee sign.log
+          xcrun codesign --verify Chess44Tweak.dylib && echo "adhoc signature OK" | tee -a sign.log
+
       - name: Verify dylib
         run: |
           set -o pipefail
           file Chess44Tweak.dylib | tee tweak-verify.log
           lipo -info Chess44Tweak.dylib | tee -a tweak-verify.log
           otool -L Chess44Tweak.dylib | tee -a tweak-verify.log
+          xcrun codesign -dvv Chess44Tweak.dylib 2>&1 | head -12 | tee -a tweak-verify.log
           nm -gU Chess44Tweak.dylib 2>/dev/null | grep -E "CH44|StockfishAIController|SFUCIClient" | head -20 | tee -a tweak-verify.log || true
           test -s Chess44Tweak.dylib
 

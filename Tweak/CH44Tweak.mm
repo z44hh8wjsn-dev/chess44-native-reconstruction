@@ -280,9 +280,25 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
 
 - (void)install {
     if (self.window) return;
-    CGRect bounds = UIScreen.mainScreen.bounds;
 
-    UIWindow *window = [[UIWindow alloc] initWithFrame:bounds];
+    // Associate the overlay with a real window scene. A window created with
+    // initWithFrame: has no scene, and scene-based apps (modern Chess.com,
+    // and LiveContainer's host) do not display sceneless windows — the dylib
+    // loads but the menu is invisible. Size from the scene's coordinate
+    // space, not the physical screen, so placement also works inside
+    // LiveContainer virtual/multitask windows.
+    UIWindowScene *scene = nil;
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)s;
+        if (ws.activationState == UISceneActivationStateForegroundActive) { scene = ws; break; }
+        if (!scene) scene = ws;
+    }
+    CGRect bounds = scene ? scene.coordinateSpace.bounds : UIScreen.mainScreen.bounds;
+
+    UIWindow *window = scene ? [[UIWindow alloc] initWithWindowScene:scene]
+                             : [[UIWindow alloc] initWithFrame:bounds];
+    window.frame = bounds;
     self.window = window;
     window.windowLevel = UIWindowLevelAlert + 100;
     window.backgroundColor = [UIColor clearColor];
@@ -512,7 +528,14 @@ static void CH44TweakEntry(void) {
         __block int attempts = 0;
         __block void (^attempt)(void);
         attempt = ^{
-            if (UIApplication.sharedApplication.windows.count > 0) {
+            // Wait for the app's own window (scene exists by then), not just
+            // any window — in LiveContainer the host's windows exist from
+            // the start, before the guest scene is ready.
+            BOOL ready = NO;
+            for (UIWindow *w in UIApplication.sharedApplication.windows) {
+                if (w.windowLevel == UIWindowLevelNormal) { ready = YES; break; }
+            }
+            if (ready) {
                 [[CH44Manager sharedManager] install];
             } else if (++attempts < 120) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
