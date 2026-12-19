@@ -23,6 +23,7 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <string.h>
+#import <ctype.h>
 #import <stdlib.h>
 
 #import "SFUCIClient.h"
@@ -454,6 +455,30 @@ static id CH44GameFromObject(id obj) {
 // discovery pass (CH44IvarScanned is reset in CH44FindBoardView).
 static NSMutableSet *CH44IvarScanned = nil;
 
+// Is this ivar's type encoding an object reference? ObjC objects encode
+// as @"ClassName", but SWIFT object ivars report the bare mangled class
+// name with NO '@' prefix (e.g. "_TtC7PlayBot16PlayBotViewModel") — the
+// v7 guard (type[0]=='@') therefore skipped every Swift ivar, including
+// the PlayBot hosting controller's `viewModel`. Multi-char alphanumeric
+// encodings are pointer-sized object references and safe for
+// object_getIvar; every PRIMITIVE encoding (the v4 crash: BOOL _gameOver,
+// int _gameMode, read as garbage pointers) is a single char, and C
+// structs/arrays/pointers/bitfields are excluded explicitly.
+static BOOL CH44IvarIsObjectEncoded(const char *type) {
+    if (!type) return NO;
+    const char *t = type;
+    while (*t && strchr("rnVoORNV", *t) && t[1]) t++;
+    if (t[0] == '@') return YES;
+    if (t[0] == '{' || t[0] == '[' || t[0] == '^' || t[0] == 'b') return NO;
+    NSUInteger len = strlen(t);
+    if (len < 3) return NO;
+    for (NSUInteger i = 0; i < len; i++) {
+        char c = t[i];
+        if (!(isalnum((unsigned char)c) || c == '_' || c == '$')) return NO;
+    }
+    return YES;
+}
+
 static id CH44GameFromIvars(id obj) {
     if (!obj || [CH44IvarScanned containsObject:obj]) return nil;
     [CH44IvarScanned addObject:obj];
@@ -479,7 +504,7 @@ static id CH44GameFromIvars(id obj) {
             // object_getIvar is only valid for object-typed ivars; primitive
             // ivars (e.g. BOOL _gameOver, int _gameMode) would return a
             // garbage pointer and crash on the next message send.
-            if (!type || type[0] != '@') continue;
+            if (!type || !CH44IvarIsObjectEncoded(type)) continue;
             id val = object_getIvar(obj, iv);
             if (!val) continue;
             @try {
@@ -515,7 +540,7 @@ static NSArray *CH44ObjectIvarValues(id obj, int maxLevels, NSUInteger cap) {
         Ivar *ivs = class_copyIvarList(cls, &count);
         for (unsigned int i = 0; i < count && out.count < cap; i++) {
             const char *type = ivar_getTypeEncoding(ivs[i]);
-            if (!type || type[0] != '@') continue; // object_getIvar: @-typed only
+            if (!type || !CH44IvarIsObjectEncoded(type)) continue; // object_getIvar: @-typed only
             @try {
                 id v = object_getIvar(obj, ivs[i]);
                 if (v && ![seen containsObject:v]) {
@@ -535,6 +560,16 @@ static NSArray *CH44ObjectIvarValues(id obj, int maxLevels, NSUInteger cap) {
 // (preferred) or *model*, object-typed only; accessor as last resort.
 static id CH44FindViewModel(id vc) {
     if (!vc) return nil;
+    // KVC first: it resolves the accessor/ivar safely by declared type
+    // (and reads Swift storage KVC can see), unlike a raw ivar scan.
+    @try {
+        id v = [vc valueForKey:@"viewModel"];
+        if (v) return v;
+    } @catch (id e) {}
+    @try {
+        id v = [vc valueForKey:@"model"];
+        if (v && ![v isKindOfClass:[NSString class]]) return v;
+    } @catch (id e) {}
     NSMutableArray *candidates = [NSMutableArray array]; // @{name, val}
     Class cls = [vc class];
     int lvl = 0;
@@ -543,7 +578,7 @@ static id CH44FindViewModel(id vc) {
         Ivar *ivs = class_copyIvarList(cls, &count);
         for (unsigned int i = 0; i < count && candidates.count < 32; i++) {
             const char *type = ivar_getTypeEncoding(ivs[i]);
-            if (!type || type[0] != '@') continue;
+            if (!type || !CH44IvarIsObjectEncoded(type)) continue;
             const char *nm = ivar_getName(ivs[i]);
             @try {
                 id v = object_getIvar(vc, ivs[i]);
@@ -631,7 +666,7 @@ static id CH44GameInResponderChain(id start) {
                     [low containsString:@"destination"] || [low containsString:@"overlay"] ||
                     [low containsString:@"coordinates"] || [low containsString:@"drag"];
         BOOL boardy = [low containsString:@"board"] && !part;
-        if (isVC || hosting || boardy) {
+        if (first || isVC || hosting || boardy) {
             g = CH44ResolveGameDepth2(r);
             if (g) return g;
         } else if (first || isVC) {
@@ -687,6 +722,44 @@ static void CH44CollectViewControllers(UIViewController *vc, NSMutableArray *out
 // dump the hosting controller's ivars, filtered method names from the VC
 // and board-holder classes, and the holder class name. Console-free:
 // the user screenshots the panel status line.
+// One-line summary of a representative on-screen object: class, its
+// accessibility label/identifier (SwiftChessBoard squares/pieces may carry
+// square/piece identity there), image description for piece views, and
+// its exact-class ivars (name:type, truncated).
+static NSString *CH44ObjectDiagSummary(id obj, int maxIvars) {
+    if (!obj) return @"-";
+    NSMutableArray *parts = [NSMutableArray arrayWithObject:NSStringFromClass([obj class])];
+    @try {
+        if ([obj isKindOfClass:[UIView class]]) {
+            UIView *v = (UIView *)obj;
+            if (v.accessibilityLabel.length) {
+                [parts addObject:[NSString stringWithFormat:@"acc:%@", [v.accessibilityLabel substringToIndex:MIN((NSUInteger)28, v.accessibilityLabel.length)]]];
+            }
+            if (v.accessibilityIdentifier.length) {
+                [parts addObject:[NSString stringWithFormat:@"aid:%@", [v.accessibilityIdentifier substringToIndex:MIN((NSUInteger)28, v.accessibilityIdentifier.length)]]];
+            }
+            if ([obj respondsToSelector:NSSelectorFromString(@"image")]) {
+                id img = CH44ObjectCall(obj, NSSelectorFromString(@"image"));
+                if (img) {
+                    NSString *d = [img description];
+                    [parts addObject:[NSString stringWithFormat:@"img:%@", [d substringToIndex:MIN((NSUInteger)64, d.length)]]];
+                }
+            }
+        }
+    } @catch (id e) {}
+    unsigned int cnt = 0;
+    Ivar *ivs = class_copyIvarList([obj class], &cnt);
+    for (unsigned int i = 0; i < cnt && i < (unsigned int)maxIvars; i++) {
+        const char *nm = ivar_getName(ivs[i]);
+        const char *ty = ivar_getTypeEncoding(ivs[i]);
+        NSString *e2 = [NSString stringWithFormat:@"%s:%s", nm ? nm : "?", ty ? ty : "?"];
+        if (e2.length > 40) e2 = [e2 substringToIndex:40];
+        [parts addObject:e2];
+    }
+    free(ivs);
+    return [parts componentsJoinedByString:@" "];
+}
+
 static NSString *CH44BuildExtraDiag(NSArray *all, NSArray *vcs) {
     id hostVC = nil;
     for (id vc in vcs) {
@@ -765,6 +838,22 @@ static NSString *CH44BuildExtraDiag(NSArray *all, NSArray *vcs) {
         [parts addObject:[NSString stringWithFormat:@"via:%@", CH44DiagGameVia]];
     }
 
+    // Representative on-screen objects: a square, a piece, the SwiftUI
+    // hosting view — where the bot board's game/coordinator actually lives.
+    {
+        id repSq = nil, repPc = nil, repHv = nil;
+        for (id v in all) {
+            NSString *nm = NSStringFromClass([v class]);
+            if (!repSq && [nm containsString:@"SquareView"]) repSq = v;
+            if (!repPc && [nm containsString:@"PieceView"]) repPc = v;
+            if (!repHv && [nm containsString:@"HostingView"]) repHv = v;
+            if (repSq && repPc && repHv) break;
+        }
+        if (repSq) [parts addObject:[NSString stringWithFormat:@"sq:%@", CH44ObjectDiagSummary(repSq, 10)]];
+        if (repPc) [parts addObject:[NSString stringWithFormat:@"pc:%@", CH44ObjectDiagSummary(repPc, 10)]];
+        if (repHv) [parts addObject:[NSString stringWithFormat:@"hv:%@", CH44ObjectDiagSummary(repHv, 8)]];
+    }
+
     NSMutableArray *classes = [NSMutableArray array];
     if (vmObj) [classes addObject:[vmObj class]];
     if (hostVC) [classes addObject:[hostVC class]];
@@ -782,7 +871,7 @@ static NSString *CH44BuildExtraDiag(NSArray *all, NSArray *vcs) {
             if (!cur || cur == [NSObject class]) continue;
             unsigned int mc = 0;
             Method *ms = class_copyMethodList(cur, &mc);
-            for (unsigned int i = 0; i < mc && (int)methods.count < 22; i++) {
+            for (unsigned int i = 0; i < mc && (int)methods.count < 10; i++) {
                 NSString *mn = NSStringFromSelector(method_getName(ms[i]));
                 NSString *low = [mn lowercaseString];
                 BOOL hit = NO;
@@ -915,6 +1004,37 @@ static id CH44FindBoardView(void) {
             CH44DiagGameChains++;
             UIView *rootView = [vc isKindOfClass:[UIViewController class]] ? ((UIViewController *)vc).view : nil;
             return rootView ?: boardNamedNoGame ?: vc;
+        }
+    }
+
+    // Representative-object route: deep-scan the actual on-screen board
+    // objects (first square/piece, each VC's view-model/view) — SwiftUI bot
+    // boards keep the game in the representable/coordinator layer hanging
+    // off these views, not in a classic board view controller.
+    {
+        id repSquare = nil, repPiece = nil;
+        for (id v in all) {
+            NSString *nm = NSStringFromClass([v class]);
+            if (!repSquare && [nm containsString:@"SquareView"]) repSquare = v;
+            if (!repPiece && [nm containsString:@"PieceView"]) repPiece = v;
+            if (repSquare && repPiece) break;
+        }
+        NSMutableArray *reps = [NSMutableArray array];
+        if (repSquare) [reps addObject:repSquare];
+        if (repPiece) [reps addObject:repPiece];
+        for (id vc2 in vcs) {
+            id vm2 = CH44FindViewModel(vc2);
+            if (vm2) [reps addObject:vm2];
+            if ([vc2 isKindOfClass:[UIViewController class]] && ((UIViewController *)vc2).view) {
+                [reps addObject:((UIViewController *)vc2).view];
+            }
+        }
+        for (id rep in reps) {
+            if (CH44ResolveGameDepth2(rep)) {
+                CH44DiagGameChains++;
+                if ([rep isKindOfClass:[UIView class]]) return rep;
+                return boardNamedNoGame ?: repSquare ?: rep;
+            }
         }
     }
 
@@ -1290,7 +1410,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     // Panel: liquid-glass card — thin-material blur, grey wash, diagonal
     // sheen, hairline border; shadow lives on the outer view, content is
     // clipped by an inner container.
-    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(12, 90, bounds.size.width - 24, 452)];
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(12, 90, bounds.size.width - 24, 496)];
     panel.backgroundColor = [UIColor clearColor];
     CH44StyleGlassShadow(panel);
     panel.hidden = YES;
@@ -1321,7 +1441,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
 
     CGFloat pw = panel.frame.size.width;
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, pw - 40, 24)];
-    title.text = @"Chess44 AI v7";
+    title.text = @"Chess44 AI v8";
     title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     title.textColor = [UIColor labelColor];
     [clip addSubview:title];
@@ -1375,7 +1495,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
 
     CH44Divider(clip, 280, pw);
 
-    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 290, pw - 40, 152)];
+    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 290, pw - 40, 196)];
     self.statusLabel.font = [UIFont systemFontOfSize:12];
     self.statusLabel.textColor = [UIColor secondaryLabelColor];
     self.statusLabel.numberOfLines = 0;
@@ -1555,7 +1675,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     if (!board) {
         if (self.controller || self.gameObj) [self teardownController];
         self.boardView = nil; self.gameObj = nil;
-        [self setStatus:[NSString stringWithFormat:@"No game board found. v7 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"No game board found. v8 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
@@ -1563,7 +1683,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     self.boardView = board;
     id game = CH44GameInResponderChain(board);
     if (!game) {
-        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v7 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v8 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
