@@ -228,3 +228,25 @@ a move played while the engine is searched is never overwritten by the stale eng
   line reports diag counters: windows, views, exact CHBoardView count, board-named
   count, game-chain count, CHGameViewController count. Next device screenshot of the
   status line pinpoints enumeration vs linkage vs stale-binary.
+
+---
+
+# Tweak v4: ivar-scan game resolution + class-name diagnostics — VERIFIED BUILD (2026-12-19)
+
+- Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50442194273
+  (attempt 1, head commit `4036ddf`; artifact `Chess44Tweak-dylib` id 17290658828, 75.4 MB).
+- v3 device diag (vs-Zach coach game): `w=3 views=827 exact=0 boardNamed=368
+  gameChains=0 gameVCs=0` — enumeration works (827 views), v3 binary loaded, but the
+  coach screen contains **no `CHBoardView`** and no `CHGame` reachable via accessors.
+- v4 resolution (`Tweak/CH44Tweak.mm`):
+  - Ivar scan (`CH44GameFromIvars`): on the candidate board and on view controllers in
+    its responder chain, scan all ivars (superclasses included) for `CHGame`-typed
+    storage or a `*game*` ivar holding a FEN-shaped object; memoised per pass.
+  - Facade fallback (`CH44GameFromObject`): an object responding to
+    `fenForCurrentPosition:flipped:` + `allLegalMoves` is treated as game-shaped
+    (board views forward these to their game).
+  - Accessors expanded with `currentGame`/`delegate`/`dataSource`.
+  - Status line now also lists top board-like and VC-like class names with counts
+    (`board: …`, `vc: …`); panel title reads v4.
+- Next screenshot should either work (status becomes context + Ready/Thinking) or name
+  the actual coach board/VC classes holding the game, pinpointing the linkage.
