@@ -275,7 +275,17 @@ static NSArray<NSString *> *CH44LegalMovesFromObject(id obj) {
 typedef struct { int from, to; char promo; BOOL isEP; BOOL castleK; BOOL castleQ; } CH44Move;
 
 static void CH44AddMove(CH44Move *ms, int *n, int cap, int from, int to, char promo, BOOL ep, BOOL ck, BOOL cq) {
-    if (*n < cap) { ms[*n] = (CH44Move){from, to, promo, ep, ck, cq}; (*n)++; }
+    if (*n < cap) {
+        CH44Move m;
+        m.from = from;
+        m.to = to;
+        m.promo = promo;
+        m.isEP = ep;
+        m.castleK = ck;
+        m.castleQ = cq;
+        ms[*n] = m;
+        (*n)++;
+    }
 }
 
 static BOOL CH44SqAttacked(const char b[64], int sq, BOOL byWhite) {
@@ -358,7 +368,8 @@ static NSArray<NSString *> *CH44GenLegalMovesLAN(const char b[64], BOOL white, i
             int one = sq + dir;
             if (one >= 0 && one < 64 && b[one] == '.') {
                 if (one / 8 == promoRank) {
-                    for (char pr : {'q', 'r', 'b', 'n'}) CH44AddMove(ms, &n, 256, sq, one, pr, NO, NO, NO);
+                    const char kPromo[4] = {'q', 'r', 'b', 'n'};
+                    for (int pi = 0; pi < 4; pi++) CH44AddMove(ms, &n, 256, sq, one, kPromo[pi], NO, NO, NO);
                 } else {
                     CH44AddMove(ms, &n, 256, sq, one, 0, NO, NO, NO);
                     int two = sq + dir * 2;
@@ -374,7 +385,8 @@ static NSArray<NSString *> *CH44GenLegalMovesLAN(const char b[64], BOOL white, i
                 BOOL enemy = t != '.' && (white != (BOOL)isupper((unsigned char)t));
                 if (enemy) {
                     if (to / 8 == promoRank) {
-                        for (char pr : {'q', 'r', 'b', 'n'}) CH44AddMove(ms, &n, 256, sq, to, pr, NO, NO, NO);
+                        const char kPromo[4] = {'q', 'r', 'b', 'n'};
+                        for (int pi = 0; pi < 4; pi++) CH44AddMove(ms, &n, 256, sq, to, kPromo[pi], NO, NO, NO);
                     } else {
                         CH44AddMove(ms, &n, 256, sq, to, 0, NO, NO, NO);
                     }
@@ -440,6 +452,8 @@ static NSArray<NSString *> *CH44GenLegalMovesLAN(const char b[64], BOOL white, i
     NSMutableArray *out = [NSMutableArray array];
     char kingChar = white ? 'K' : 'k';
     for (int i = 0; i < n; i++) {
+        char tgt = b[ms[i].to];
+        if (tgt == (white ? 'k' : 'K')) continue; // never "capture" the king
         char nb[64];
         CH44ApplyMoveToBoard(b, ms[i], nb);
         int ksq = -1;
@@ -514,7 +528,8 @@ static BOOL CH44SyntheticTap(UIView *targetView) {
     CGPoint pt = CGPointMake(targetView.bounds.size.width / 2.0, targetView.bounds.size.height / 2.0);
     UITouch *touch = nil;
     @try {
-        touch = ((id (*)(id, SEL, CGPoint, id))objc_msgSend)([[UITouch alloc] init], initTouchSel, pt, targetView);
+        id touchAlloc = ((id (*)(id, SEL))objc_msgSend)([UITouch class], NSSelectorFromString(@"alloc"));
+        touch = ((id (*)(id, SEL, CGPoint, id))objc_msgSend)(touchAlloc, initTouchSel, pt, targetView);
     } @catch (id e) { return NO; }
     if (!touch) return NO;
     __block UITouch *t = touch;
@@ -524,7 +539,8 @@ static BOOL CH44SyntheticTap(UIView *targetView) {
         @try {
             ((void (*)(id, SEL, NSInteger))objc_msgSend)(t, setPhaseSel, (NSInteger)phase);
             @try { [t setValue:@(CACurrentMediaTime()) forKey:@"timestamp"]; } @catch (id e2) {}
-            UIEvent *event = ((id (*)(id, SEL, id))objc_msgSend)([[UIEvent alloc] init], ev, t);
+            id evAlloc = ((id (*)(id, SEL))objc_msgSend)([UIEvent class], NSSelectorFromString(@"alloc"));
+            UIEvent *event = ((id (*)(id, SEL, id))objc_msgSend)(evAlloc, ev, t);
             [w sendEvent:event];
         } @catch (id e) {}
     };
@@ -628,6 +644,14 @@ static BOOL CH44TapViaRecognizers(UIView *v) {
     _squareViews = [map copy];
     _boardStr = [NSString stringWithCString:b encoding:NSASCIIStringEncoding];
     _boardReady = YES;
+    // New-game reset: back at the initial position, reseed the tracker
+    // (side to move / clocks / ep) instead of diffing against the last game.
+    NSString *initial = [NSString stringWithFormat:@"RNBQKBNRPPPPPPPP%@pppppppprnbqkbnr",
+                              [@"" stringByPaddingToLength:24 withString:@"." startingAtIndex:0]];
+    if ([_boardStr isEqualToString:initial]) {
+        _trackerSeeded = NO;
+        _prevBoardStr = nil;
+    }
     return YES;
 }
 
