@@ -240,6 +240,22 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
 }
 @end
 
+// Passthrough window: the overlay root view already returns nil for empty
+// areas, but UIWindow's own hitTest then returns the window itself, which
+// swallows every touch meant for the app underneath. Returning nil here
+// when the hit is the window (or its root view) lets touches fall through
+// to the app window; only the button/panel still receive touches.
+@interface CH44PassthroughWindow : UIWindow
+@end
+
+@implementation CH44PassthroughWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    if (hit == self || hit == self.rootViewController.view) return nil;
+    return hit;
+}
+@end
+
 // ---------------------------------------------------------------------------
 // Manager: menu UI + polling lifecycle.
 // ---------------------------------------------------------------------------
@@ -261,11 +277,17 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
 @property (nonatomic, strong) NSString *lastFEN;
 @property (nonatomic, assign) BOOL engineStarted;
 @property (nonatomic, strong) NSString *contextDetail;
+@property (nonatomic, strong) UIButton *floatButton;
+@property (nonatomic, assign) CGPoint dragStartCenter;
+@property (nonatomic, assign) CGPoint dragStartLocation;
+@property (nonatomic, assign) BOOL dragMoved;
 
 + (instancetype)sharedManager;
 - (void)install;
 - (void)poll;
 - (void)togglePanel;
+- (void)floatButtonTapped;
+- (void)handleDrag:(UIPanGestureRecognizer *)gesture;
 - (void)settingsChanged;
 @end
 
@@ -296,8 +318,8 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
     }
     CGRect bounds = scene ? scene.coordinateSpace.bounds : UIScreen.mainScreen.bounds;
 
-    UIWindow *window = scene ? [[UIWindow alloc] initWithWindowScene:scene]
-                             : [[UIWindow alloc] initWithFrame:bounds];
+    UIWindow *window = scene ? [[CH44PassthroughWindow alloc] initWithWindowScene:scene]
+                             : [[CH44PassthroughWindow alloc] initWithFrame:bounds];
     window.frame = bounds;
     self.window = window;
     window.windowLevel = UIWindowLevelAlert + 100;
@@ -317,8 +339,11 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
     [floatBtn setTitle:@"AI" forState:UIControlStateNormal];
     [floatBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     floatBtn.titleLabel.font = [UIFont boldSystemFontOfSize:17];
-    [floatBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
+    [floatBtn addTarget:self action:@selector(floatButtonTapped) forControlEvents:UIControlEventTouchUpInside];
+    self.floatButton = floatBtn;
     [root addSubview:floatBtn];
+    UIPanGestureRecognizer *buttonPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
+    [floatBtn addGestureRecognizer:buttonPan];
 
     // Panel.
     UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(12, 90, bounds.size.width - 24, 340)];
@@ -327,6 +352,8 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
     panel.hidden = YES;
     self.panel = panel;
     [root addSubview:panel];
+    UIPanGestureRecognizer *panelPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
+    [panel addGestureRecognizer:panelPan];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, panel.frame.size.width - 32, 24)];
     title.text = @"Chess44 AI — offline only";
@@ -381,6 +408,32 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
     self.timer = [NSTimer scheduledTimerWithTimeInterval:0.4 target:self selector:@selector(poll) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];
     [self poll];
+}
+
+- (void)floatButtonTapped {
+    if (self.dragMoved) { self.dragMoved = NO; return; } // ended a drag, not a tap
+    [self togglePanel];
+}
+
+- (void)handleDrag:(UIPanGestureRecognizer *)gesture {
+    UIView *v = gesture.view;
+    UIView *root = v.superview;
+    if (!v || !root) return;
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        self.dragStartCenter = v.center;
+        self.dragStartLocation = [gesture locationInView:root];
+        if (v == self.floatButton) self.dragMoved = NO;
+    } else if (gesture.state == UIGestureRecognizerStateChanged) {
+        if (v == self.floatButton) self.dragMoved = YES;
+        CGPoint loc = [gesture locationInView:root];
+        CGFloat halfW = v.bounds.size.width / 2.0;
+        CGFloat halfH = v.bounds.size.height / 2.0;
+        CGFloat cx = loc.x - (self.dragStartLocation.x - self.dragStartCenter.x);
+        CGFloat cy = loc.y - (self.dragStartLocation.y - self.dragStartCenter.y);
+        CGFloat maxX = MAX(root.bounds.size.width - halfW, halfW);
+        CGFloat maxY = MAX(root.bounds.size.height - halfH, halfH);
+        v.center = CGPointMake(MIN(MAX(cx, halfW), maxX), MIN(MAX(cy, halfH), maxY));
+    }
 }
 
 - (void)togglePanel {
