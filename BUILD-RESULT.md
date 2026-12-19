@@ -316,3 +316,10 @@ a move played while the engine is searched is never overwritten by the stale eng
   (gradient frame is static; surfaces never resize), and the link line now
   adds `-framework CoreGraphics -framework QuartzCore` (CGAffineTransform/
   CGPointZero/CAGradientLayer undefined symbols).
+
+
+## Tweak v7 comprehensive SwiftUI/PlayBot bridge — SUCCESS (run 50497201442)
+- First v7 attempt (commit c19eb19, run 50497009639) failed to compile: NSMethodSignature argumentTypeAtIndex: is not exposed in the iOS SDK; replaced with runtime method_copyArgumentType probes (commit e5a41aa).
+- Run 50497201442 SUCCESS. Artifact Chess44Tweak-dylib id 17313681003 (79,054,118 bytes). Verify: Mach-O 64-bit dylib arm64, @rpath/Chess44Tweak.dylib, adhoc signature OK (CodeDirectory v20400 flags 0x2 adhoc).
+- v7 changes: depth-2 game resolution through hosting-controller viewModel (accessors -> object ivars -> FEN facades, all FEN-shape validated, @-typed ivar guard); signature-checked FEN/legal-move/UCI-apply adapter for Swift-era boards (method_copyArgumentType verified argument types before every call); PlayBot screens classified offline (full-chain live scan still first); vm:/via: diagnostics; taller panel. Title shows "Chess44 AI v7".
+- Device test pending: delete old dylib copies, import artifact 17313681003, Sign, Tweak Folder, bot/Zach board — expect no crash, status "Bot game (offline)" -> Ready, engine reply applied on the Swift board. Offline-only guard unchanged.
