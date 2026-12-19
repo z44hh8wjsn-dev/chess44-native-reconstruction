@@ -250,3 +250,20 @@ a move played while the engine is searched is never overwritten by the stale eng
     (`board: …`, `vc: …`); panel title reads v4.
 - Next screenshot should either work (status becomes context + Ready/Thinking) or name
   the actual coach board/VC classes holding the game, pinpointing the linkage.
+
+---
+
+# Tweak v5: ivar-scan crash fix — VERIFIED BUILD (2026-12-19)
+
+- Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50493846078
+  (attempt 1, head commit `95a302e`; artifact `Chess44Tweak-dylib` id 17312430712, 75.4 MB).
+- Bug (device): entering a bot (vs-computer) board crashed instantly with the v4 build.
+  Cause: the v4 ivar scan called `object_getIvar` on any ivar whose *name* contains
+  "game" — including primitive ivars (`BOOL _gameOver`, `int _gameMode`, …), which
+  return garbage pointers that crash on the next message send.
+- Fix (`Tweak/CH44Tweak.mm`): ivar scan only reads object-typed ivars
+  (`type[0] == '@'`), with `@try/@catch` around value checks; the game-shaped facade
+  fallback is restricted to `UIView` instances. Title/status read v5.
+- Device re-test pending (bot board entry + Zach coach board). If a crash persists,
+  next suspects would be accessor side-effects in discovery (`delegate`/`dataSource`/
+  `model` getters) — remove those from the accessor list first.
