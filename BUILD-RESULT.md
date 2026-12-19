@@ -323,3 +323,9 @@ a move played while the engine is searched is never overwritten by the stale eng
 - Run 50497201442 SUCCESS. Artifact Chess44Tweak-dylib id 17313681003 (79,054,118 bytes). Verify: Mach-O 64-bit dylib arm64, @rpath/Chess44Tweak.dylib, adhoc signature OK (CodeDirectory v20400 flags 0x2 adhoc).
 - v7 changes: depth-2 game resolution through hosting-controller viewModel (accessors -> object ivars -> FEN facades, all FEN-shape validated, @-typed ivar guard); signature-checked FEN/legal-move/UCI-apply adapter for Swift-era boards (method_copyArgumentType verified argument types before every call); PlayBot screens classified offline (full-chain live scan still first); vm:/via: diagnostics; taller panel. Title shows "Chess44 AI v7".
 - Device test pending: delete old dylib copies, import artifact 17313681003, Sign, Tweak Folder, bot/Zach board — expect no crash, status "Bot game (offline)" -> Ready, engine reply applied on the Swift board. Offline-only guard unchanged.
+
+
+## Tweak v8 — Swift ivar encoding fix — SUCCESS (run 50498103756)
+- v7 on device: still "game model unavailable", no vm: line. Root cause: Swift object ivars use mangled type names without '@' prefix, so the '@'-only ivar guard skipped the PlayBot viewModel (and all Swift ivars).
+- v8: CH44IvarIsObjectEncoded recognises Swift mangled encodings while still excluding single-char primitive encodings (the v4 crash class); KVC viewModel lookup; deep-scan of representative square/piece/hosting objects; sq:/pc:/hv: diagnostics. Title "Chess44 AI v8".
+- Run 50498103756 SUCCESS, commit 5eab76b. Artifact Chess44Tweak-dylib id 17313995860 (79,054,181 bytes), adhoc signature OK, Mach-O arm64. Device test pending.
