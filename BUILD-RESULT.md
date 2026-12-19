@@ -267,3 +267,22 @@ a move played while the engine is searched is never overwritten by the stale eng
 - Device re-test pending (bot board entry + Zach coach board). If a crash persists,
   next suspects would be accessor side-effects in discovery (`delegate`/`dataSource`/
   `model` getters) — remove those from the accessor list first.
+
+---
+
+# Tweak v6: SwiftUI PlayBot board diagnostics — VERIFIED BUILD (2026-12-19)
+
+- Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50494681333
+  (attempt 1, head commit `cc35cae`; artifact `Chess44Tweak-dylib` id 17312800511, 75.4 MB).
+- v5 device diag (bot board, no crash — v5 fix confirmed): `w=3 views=827 exact=0
+  boardNamed=367 gameChains=0 gameVCs=0`; board classes are SwiftUI-era UIKit views
+  (`SwiftChessBoard.BoardOverlayAnimatingSquare`×128, `.DestinationView`×128,
+  `.SquareView`×64, `.PieceView`×32, `.BoardCoordinatesView`×2,
+  `.PieceDragOrMoveView`×2) hosted by `PlayBot.PlayBotScreenHostingController`.
+  The game lives in Swift/SwiftUI state, unreachable via ObjC accessors/ivars tried.
+- v6 diagnostics (`CH44BuildExtraDiag`): dumps the hosting controller's ivars
+  (name:type), keyword-filtered method names from the VC and board-holder classes
+  (game/fen/move/position/board/play/square/piece), and the board holder class,
+  appended to the status line. Panel height 340→400, status label taller. Title v6.
+- Next screenshot names the Swift linkage (ivar/method/holder), enabling a targeted
+  v7 bridge instead of blind discovery.
