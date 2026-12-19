@@ -207,3 +207,24 @@ a move played while the engine is searched is never overwritten by the stale eng
   (`SFGameContextVsComputerOffline`, detail "Coach/lesson game (offline).").
 - Still device-unverified for this specific screen; the panel status line now
   distinguishes no-board / board-without-game / unknown-context / ready for diagnosis.
+
+---
+
+# Tweak v3 diagnostics build — VERIFIED BUILD (2026-12-19)
+
+- Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50441633957
+  (attempt 1, head commit `eb137b3`; artifact `Chess44Tweak-dylib` id 17290882609, 75.4 MB).
+- Device still reported "No game board found" in the vs-Zach coach game after the
+  generalized-discovery build. Header check (`NATIVE_INVESTIGATION`/Chess.h) confirms
+  `CHBoardView.chessGame` (CHGame property) and `CHGameViewController.chessBoard`
+  accessors exist, so remaining suspects are LiveContainer hierarchy enumeration or a
+  stale dylib copy still loading.
+- v3 adds: window enumeration via app windows + all scenes' windows + delegate window;
+  view-controller walk (child/presented) trying `chessBoard`/`currentGameView`/
+  `boardHolderView`/`landscapeView`/`portraitView`; game accessors expanded with
+  `currentGame`/`delegate`/`dataSource`; board-named fallback returned even without a
+  game so the status distinguishes the failure stage.
+- Panel title now reads "Chess44 AI v3" (proves which binary loaded) and the status
+  line reports diag counters: windows, views, exact CHBoardView count, board-named
+  count, game-chain count, CHGameViewController count. Next device screenshot of the
+  status line pinpoints enumeration vs linkage vs stale-binary.
