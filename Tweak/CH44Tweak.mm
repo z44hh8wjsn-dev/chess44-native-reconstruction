@@ -282,9 +282,12 @@ static void CH44CollectViewControllers(UIViewController *vc, NSMutableArray *out
 static NSString *CH44BuildExtraDiag(NSArray *all, NSArray *vcs) {
     id hostVC = nil;
     for (id vc in vcs) {
-        NSString *n = NSStringFromClass([vc class]);
-        if ([n localizedCaseInsensitiveContainsString:@"playbot"] ||
-            [n localizedCaseInsensitiveContainsString:@"hosting"]) { hostVC = vc; break; }
+        if ([NSStringFromClass([vc class]) localizedCaseInsensitiveContainsString:@"playbot"]) { hostVC = vc; break; }
+    }
+    if (!hostVC) {
+        for (id vc in vcs) {
+            if ([NSStringFromClass([vc class]) localizedCaseInsensitiveContainsString:@"hosting"]) { hostVC = vc; break; }
+        }
     }
     if (!hostVC && vcs.count) hostVC = vcs.lastObject;
 
@@ -294,8 +297,22 @@ static NSString *CH44BuildExtraDiag(NSArray *all, NSArray *vcs) {
         NSString *n = NSStringFromClass([v class]);
         if ([n containsString:@"SquareView"] || [n localizedCaseInsensitiveContainsString:@"board"]) {
             UIView *c = (UIView *)v;
-            while (c.superview && ![c.superview isKindOfClass:[UIWindow class]]) c = c.superview;
-            container = c;
+            UIView *best = nil;
+            while (c && ![c isKindOfClass:[UIWindow class]]) {
+                NSString *low = [NSStringFromClass([c class]) lowercaseString];
+                BOOL boardy = [low containsString:@"board"];
+                BOOL part = [low containsString:@"square"] || [low containsString:@"piece"] ||
+                            [low containsString:@"destination"] || [low containsString:@"overlay"] ||
+                            [low containsString:@"coordinates"] || [low containsString:@"drag"];
+                if (boardy && !part) best = c;
+                c = c.superview;
+            }
+            if (!best) {
+                UIView *c2 = (UIView *)v;
+                while (c2.superview && ![c2.superview isKindOfClass:[UIWindow class]]) c2 = c2.superview;
+                best = c2;
+            }
+            container = best;
             break;
         }
     }
@@ -571,6 +588,140 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
 @end
 
 // ---------------------------------------------------------------------------
+// Liquid-glass styling helpers + glass segmented control (custom-built so
+// the selection pill can slide with a spring, Apple-style).
+// ---------------------------------------------------------------------------
+
+static UIView *CH44SheenView(CGRect frame) {
+    UIView *v = [[UIView alloc] initWithFrame:frame];
+    v.userInteractionEnabled = NO;
+    v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    CAGradientLayer *g = [CAGradientLayer layer];
+    g.frame = v.bounds;
+    g.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    g.colors = @[(__bridge id)[[UIColor whiteColor] colorWithAlphaComponent:0.22].CGColor,
+                 (__bridge id)[UIColor clearColor].CGColor,
+                 (__bridge id)[[UIColor blackColor] colorWithAlphaComponent:0.05].CGColor];
+    g.locations = @[@0.0, @0.45, @1.0];
+    g.startPoint = CGPointMake(0, 0);
+    g.endPoint = CGPointMake(1, 1);
+    [v.layer addSublayer:g];
+    return v;
+}
+
+static void CH44StyleGlassShadow(UIView *view) {
+    view.layer.shadowColor = [UIColor blackColor].CGColor;
+    view.layer.shadowOpacity = 0.20;
+    view.layer.shadowRadius = 22;
+    view.layer.shadowOffset = CGSizeMake(0, 10);
+}
+
+static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
+    UIView *d = [[UIView alloc] initWithFrame:CGRectMake(16, y, width - 32, 0.5)];
+    d.backgroundColor = [[UIColor separatorColor] colorWithAlphaComponent:0.55];
+    d.userInteractionEnabled = NO;
+    [parent addSubview:d];
+    return d;
+}
+
+@interface CH44GlassSegmentedControl : UIView
+@property (nonatomic, assign) NSInteger selectedIndex;
+@property (nonatomic, copy) void (^onSelect)(NSInteger index);
+- (instancetype)initWithTitles:(NSArray<NSString *> *)titles;
+- (void)setSelectedIndex:(NSInteger)index animated:(BOOL)animated notify:(BOOL)notify;
+@end
+
+@implementation CH44GlassSegmentedControl {
+    UIView *_pill;
+    NSMutableArray<UIButton *> *_buttons;
+    NSArray<NSString *> *_titles;
+}
+
+- (instancetype)initWithTitles:(NSArray<NSString *> *)titles {
+    self = [super initWithFrame:CGRectZero];
+    if (self) {
+        _titles = [titles copy];
+        self.backgroundColor = [UIColor clearColor];
+        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+        blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self addSubview:blur];
+        UIView *wash = [[UIView alloc] initWithFrame:CGRectZero];
+        wash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        wash.backgroundColor = [[UIColor systemGrayColor] colorWithAlphaComponent:0.14];
+        wash.userInteractionEnabled = NO;
+        [self addSubview:wash];
+        _pill = [[UIView alloc] initWithFrame:CGRectZero];
+        _pill.backgroundColor = [UIColor systemBackgroundColor];
+        _pill.layer.shadowColor = [UIColor blackColor].CGColor;
+        _pill.layer.shadowOpacity = 0.12;
+        _pill.layer.shadowRadius = 4;
+        _pill.layer.shadowOffset = CGSizeMake(0, 2);
+        _pill.userInteractionEnabled = NO;
+        [self addSubview:_pill];
+        _buttons = [NSMutableArray array];
+        for (NSString *t in _titles) {
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+            [b setTitle:t forState:UIControlStateNormal];
+            b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+            [b setTitleColor:[UIColor secondaryLabelColor] forState:UIControlStateNormal];
+            [b addTarget:self action:@selector(buttonTapped:) forControlEvents:UIControlEventTouchUpInside];
+            [self addSubview:b];
+            [_buttons addObject:b];
+        }
+        _selectedIndex = 0;
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.layer.cornerRadius = self.bounds.size.height / 2.0;
+    self.clipsToBounds = YES;
+    CGFloat inset = 4;
+    CGFloat availW = self.bounds.size.width - inset * 2;
+    CGFloat availH = self.bounds.size.height - inset * 2;
+    CGFloat segW = _buttons.count ? availW / (CGFloat)_buttons.count : 0;
+    for (NSUInteger i = 0; i < _buttons.count; i++) {
+        _buttons[i].frame = CGRectMake(inset + (CGFloat)i * segW, inset, segW, availH);
+        [_buttons[i] setTitleColor:(i == (NSUInteger)_selectedIndex) ? [UIColor labelColor]
+                                                                  : [UIColor secondaryLabelColor]
+                                                forState:UIControlStateNormal];
+    }
+    _pill.frame = CGRectMake(inset + (CGFloat)_selectedIndex * segW, inset, segW, availH);
+    _pill.layer.cornerRadius = availH / 2.0;
+}
+
+- (void)setSelectedIndex:(NSInteger)index animated:(BOOL)animated notify:(BOOL)notify {
+    _selectedIndex = index;
+    CGFloat inset = 4;
+    CGFloat segW = _buttons.count ? (self.bounds.size.width - inset * 2) / (CGFloat)_buttons.count : 0;
+    CGRect target = CGRectMake(inset + (CGFloat)index * segW, inset, segW, self.bounds.size.height - inset * 2);
+    if (animated) {
+        [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.7
+                            options:UIViewAnimationOptionAllowUserInteraction animations:^{
+            self->_pill.frame = target;
+            for (NSUInteger i = 0; i < self->_buttons.count; i++) {
+                [self->_buttons[i] setTitleColor:(i == (NSUInteger)index) ? [UIColor labelColor]
+                                                                        : [UIColor secondaryLabelColor]
+                                        forState:UIControlStateNormal];
+            }
+        } completion:nil];
+    } else {
+        _pill.frame = target;
+        [self layoutSubviews];
+    }
+    if (notify && self.onSelect) self.onSelect(index);
+}
+
+- (void)buttonTapped:(UIButton *)sender {
+    NSInteger idx = (NSInteger)[_buttons indexOfObject:sender];
+    if (idx == NSNotFound) return;
+    [self setSelectedIndex:idx animated:YES notify:YES];
+}
+
+@end
+
+// ---------------------------------------------------------------------------
 // Manager: menu UI + polling lifecycle.
 // ---------------------------------------------------------------------------
 
@@ -578,8 +729,8 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
 @property (nonatomic, strong) UIWindow *window;
 @property (nonatomic, strong) UIView *panel;
 @property (nonatomic, strong) UISwitch *enableSwitch;
-@property (nonatomic, strong) UISegmentedControl *colorSeg;
-@property (nonatomic, strong) UISegmentedControl *strengthSeg;
+@property (nonatomic, strong) CH44GlassSegmentedControl *colorSeg;
+@property (nonatomic, strong) CH44GlassSegmentedControl *strengthSeg;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) NSTimer *timer;
 
@@ -595,12 +746,16 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
 @property (nonatomic, assign) CGPoint dragStartCenter;
 @property (nonatomic, assign) CGPoint dragStartLocation;
 @property (nonatomic, assign) BOOL dragMoved;
+@property (nonatomic, assign) BOOL panelOpen;
+@property (nonatomic, assign) CGPoint panelRestCenter;
 
 + (instancetype)sharedManager;
 - (void)install;
 - (void)poll;
 - (void)togglePanel;
 - (void)floatButtonTapped;
+- (void)buttonPressed;
+- (void)buttonReleased;
 - (void)handleDrag:(UIPanGestureRecognizer *)gesture;
 - (void)settingsChanged;
 @end
@@ -645,73 +800,134 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
     rootVC.view = root;
     window.rootViewController = rootVC;
 
-    // Floating menu button.
+    // Floating menu button: liquid-glass circle, press/drag springs.
     UIButton *floatBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    floatBtn.frame = CGRectMake(bounds.size.width - 68, bounds.size.height - 180, 54, 54);
-    floatBtn.backgroundColor = [[UIColor systemGreenColor] colorWithAlphaComponent:0.92];
-    floatBtn.layer.cornerRadius = 14;
+    floatBtn.frame = CGRectMake(bounds.size.width - 84, bounds.size.height - 196, 58, 58);
+    CH44StyleGlassShadow(floatBtn);
+    UIView *btnGlass = [[UIView alloc] initWithFrame:floatBtn.bounds];
+    btnGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    btnGlass.layer.cornerRadius = floatBtn.bounds.size.width / 2.0;
+    btnGlass.layer.masksToBounds = YES;
+    btnGlass.layer.borderWidth = 0.5;
+    btnGlass.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.4].CGColor;
+    btnGlass.userInteractionEnabled = NO;
+    UIVisualEffectView *btnBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
+    btnBlur.frame = btnGlass.bounds;
+    btnBlur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [btnGlass addSubview:btnBlur];
+    UIView *btnWash = [[UIView alloc] initWithFrame:btnGlass.bounds];
+    btnWash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    btnWash.backgroundColor = [[UIColor systemGreenColor] colorWithAlphaComponent:0.35];
+    [btnGlass addSubview:btnWash];
+    [btnGlass addSubview:CH44SheenView(btnGlass.bounds)];
+    [floatBtn addSubview:btnGlass];
+    [floatBtn sendSubviewToBack:btnGlass];
     [floatBtn setTitle:@"AI" forState:UIControlStateNormal];
-    [floatBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    floatBtn.titleLabel.font = [UIFont boldSystemFontOfSize:17];
+    [floatBtn setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
+    floatBtn.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
+    [floatBtn addTarget:self action:@selector(buttonPressed) forControlEvents:UIControlEventTouchDown];
     [floatBtn addTarget:self action:@selector(floatButtonTapped) forControlEvents:UIControlEventTouchUpInside];
+    [floatBtn addTarget:self action:@selector(buttonReleased) forControlEvents:UIControlEventTouchUpOutside];
+    [floatBtn addTarget:self action:@selector(buttonReleased) forControlEvents:UIControlEventTouchCancel];
     self.floatButton = floatBtn;
     [root addSubview:floatBtn];
     UIPanGestureRecognizer *buttonPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
     [floatBtn addGestureRecognizer:buttonPan];
 
-    // Panel.
+    // Panel: liquid-glass card — thin-material blur, grey wash, diagonal
+    // sheen, hairline border; shadow lives on the outer view, content is
+    // clipped by an inner container.
     UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(12, 90, bounds.size.width - 24, 400)];
-    panel.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.96];
-    panel.layer.cornerRadius = 14;
+    panel.backgroundColor = [UIColor clearColor];
+    CH44StyleGlassShadow(panel);
     panel.hidden = YES;
     self.panel = panel;
     [root addSubview:panel];
     UIPanGestureRecognizer *panelPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
     [panel addGestureRecognizer:panelPan];
+    self.panelRestCenter = panel.center;
 
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, panel.frame.size.width - 32, 24)];
-    title.text = @"Chess44 AI v6 — offline only";
-    title.font = [UIFont boldSystemFontOfSize:16];
-    [panel addSubview:title];
+    UIView *clip = [[UIView alloc] initWithFrame:panel.bounds];
+    clip.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    clip.backgroundColor = [UIColor clearColor];
+    clip.layer.cornerRadius = 28;
+    clip.layer.masksToBounds = YES;
+    clip.layer.borderWidth = 0.5;
+    clip.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35].CGColor;
+    [panel addSubview:clip];
+    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+    blur.frame = clip.bounds;
+    blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [clip addSubview:blur];
+    UIView *wash = [[UIView alloc] initWithFrame:clip.bounds];
+    wash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    wash.backgroundColor = [[UIColor systemGrayColor] colorWithAlphaComponent:0.14];
+    wash.userInteractionEnabled = NO;
+    [clip addSubview:wash];
+    [clip addSubview:CH44SheenView(clip.bounds)];
 
-    UILabel *enableLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 48, 120, 28)];
+    CGFloat pw = panel.frame.size.width;
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, pw - 40, 24)];
+    title.text = @"Chess44 AI v6";
+    title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    title.textColor = [UIColor labelColor];
+    [clip addSubview:title];
+
+    UILabel *subtitle = [[UILabel alloc] initWithFrame:CGRectMake(20, 42, pw - 40, 18)];
+    subtitle.text = @"Offline only · Stockfish";
+    subtitle.font = [UIFont systemFontOfSize:12];
+    subtitle.textColor = [UIColor secondaryLabelColor];
+    [clip addSubview:subtitle];
+
+    CH44Divider(clip, 68, pw);
+
+    UILabel *enableLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 78, 160, 32)];
     enableLabel.text = @"Enable AI";
-    enableLabel.font = [UIFont systemFontOfSize:15];
-    [panel addSubview:enableLabel];
+    enableLabel.font = [UIFont systemFontOfSize:16];
+    enableLabel.textColor = [UIColor labelColor];
+    [clip addSubview:enableLabel];
 
-    self.enableSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(panel.frame.size.width - 70, 44, 54, 32)];
+    self.enableSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(pw - 70, 78, 54, 32)];
     self.enableSwitch.on = NO;
+    self.enableSwitch.onTintColor = [UIColor systemGreenColor];
     [self.enableSwitch addTarget:self action:@selector(settingsChanged) forControlEvents:UIControlEventValueChanged];
-    [panel addSubview:self.enableSwitch];
+    [clip addSubview:self.enableSwitch];
 
-    UILabel *colorLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 92, 120, 24)];
-    colorLabel.text = @"AI plays:";
-    colorLabel.font = [UIFont systemFontOfSize:14];
-    [panel addSubview:colorLabel];
+    CH44Divider(clip, 122, pw);
 
-    self.colorSeg = [[UISegmentedControl alloc] initWithItems:@[@"Black", @"White", @"Both"]];
-    self.colorSeg.frame = CGRectMake(16, 120, panel.frame.size.width - 32, 32);
-    self.colorSeg.selectedSegmentIndex = 0;
-    [self.colorSeg addTarget:self action:@selector(settingsChanged) forControlEvents:UIControlEventValueChanged];
-    [panel addSubview:self.colorSeg];
+    UILabel *colorLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 132, pw - 40, 18)];
+    colorLabel.text = @"AI plays";
+    colorLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    colorLabel.textColor = [UIColor secondaryLabelColor];
+    [clip addSubview:colorLabel];
 
-    UILabel *strengthLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 164, 160, 24)];
-    strengthLabel.text = @"Strength:";
-    strengthLabel.font = [UIFont systemFontOfSize:14];
-    [panel addSubview:strengthLabel];
+    self.colorSeg = [[CH44GlassSegmentedControl alloc] initWithTitles:@[@"Black", @"White", @"Both"]];
+    self.colorSeg.frame = CGRectMake(20, 154, pw - 40, 40);
+    [self.colorSeg setSelectedIndex:0 animated:NO notify:NO];
+    __weak CH44Manager *weakSelf = self;
+    self.colorSeg.onSelect = ^(NSInteger idx) { (void)idx; [weakSelf settingsChanged]; };
+    [clip addSubview:self.colorSeg];
 
-    self.strengthSeg = [[UISegmentedControl alloc] initWithItems:@[@"Casual", @"Normal", @"Strong"]];
-    self.strengthSeg.frame = CGRectMake(16, 192, panel.frame.size.width - 32, 32);
-    self.strengthSeg.selectedSegmentIndex = 1;
-    [self.strengthSeg addTarget:self action:@selector(settingsChanged) forControlEvents:UIControlEventValueChanged];
-    [panel addSubview:self.strengthSeg];
+    UILabel *strengthLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 206, pw - 40, 18)];
+    strengthLabel.text = @"Strength";
+    strengthLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    strengthLabel.textColor = [UIColor secondaryLabelColor];
+    [clip addSubview:strengthLabel];
 
-    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 236, panel.frame.size.width - 32, 150)];
+    self.strengthSeg = [[CH44GlassSegmentedControl alloc] initWithTitles:@[@"Casual", @"Normal", @"Strong"]];
+    self.strengthSeg.frame = CGRectMake(20, 228, pw - 40, 40);
+    [self.strengthSeg setSelectedIndex:1 animated:NO notify:NO];
+    self.strengthSeg.onSelect = ^(NSInteger idx) { (void)idx; [weakSelf settingsChanged]; };
+    [clip addSubview:self.strengthSeg];
+
+    CH44Divider(clip, 280, pw);
+
+    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 290, pw - 40, 100)];
     self.statusLabel.font = [UIFont systemFontOfSize:12];
-    self.statusLabel.textColor = [UIColor darkGrayColor];
+    self.statusLabel.textColor = [UIColor secondaryLabelColor];
     self.statusLabel.numberOfLines = 0;
     self.statusLabel.text = @"Open an offline game, enable AI, and play your move.";
-    [panel addSubview:self.statusLabel];
+    [clip addSubview:self.statusLabel];
 
     // Become visible, then hand key-window status back to the app window.
     [window makeKeyAndVisible];
@@ -724,7 +940,22 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
     [self poll];
 }
 
+- (void)buttonPressed {
+    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0.5
+                        options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.floatButton.transform = CGAffineTransformMakeScale(0.88, 0.88);
+    } completion:nil];
+}
+
+- (void)buttonReleased {
+    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.6 initialSpringVelocity:0.8
+                        options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.floatButton.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
 - (void)floatButtonTapped {
+    [self buttonReleased];
     if (self.dragMoved) { self.dragMoved = NO; return; } // ended a drag, not a tap
     [self togglePanel];
 }
@@ -747,12 +978,56 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
         CGFloat maxX = MAX(root.bounds.size.width - halfW, halfW);
         CGFloat maxY = MAX(root.bounds.size.height - halfH, halfH);
         v.center = CGPointMake(MIN(MAX(cx, halfW), maxX), MIN(MAX(cy, halfH), maxY));
+    } else if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled) {
+        if (v == self.floatButton) [self buttonReleased];
+        if (v == self.panel) self.panelRestCenter = v.center;
     }
 }
 
 - (void)togglePanel {
-    self.panel.hidden = !self.panel.hidden;
+    self.panelOpen = !self.panelOpen;
     [self poll];
+    UIView *panel = self.panel;
+    UIView *btn = self.floatButton;
+    if (!panel || !btn) {
+        if (panel) panel.hidden = !self.panelOpen;
+        return;
+    }
+    if (self.panelOpen) {
+        // Morph: spring out of the button into the panel, settle at rest.
+        CGPoint target = self.panelRestCenter;
+        if (CGPointEqualToPoint(target, CGPointZero)) target = panel.center;
+        panel.hidden = NO;
+        panel.center = btn.center;
+        panel.transform = CGAffineTransformMakeScale(0.82, 0.82);
+        panel.alpha = 0;
+        [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.6
+                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            panel.center = target;
+            panel.transform = CGAffineTransformIdentity;
+            panel.alpha = 1;
+            btn.alpha = 0.45;
+            btn.transform = CGAffineTransformMakeScale(0.85, 0.85);
+        } completion:nil];
+    } else {
+        // Morph back: shrink into the button, fade out, restore.
+        CGPoint btnCenter = btn.center;
+        [UIView animateWithDuration:0.32 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            panel.center = btnCenter;
+            panel.transform = CGAffineTransformMakeScale(0.82, 0.82);
+            panel.alpha = 0;
+            btn.alpha = 1;
+            btn.transform = CGAffineTransformIdentity;
+        } completion:^(BOOL finished) {
+            (void)finished;
+            panel.hidden = YES;
+            panel.transform = CGAffineTransformIdentity;
+            panel.alpha = 1;
+            panel.center = self.panelRestCenter;
+        }];
+    }
 }
 
 - (void)teardownController {
@@ -769,7 +1044,7 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
 
 - (SFColorOptions)selectedAIColors {
     SFColorOptions colors;
-    switch (self.colorSeg.selectedSegmentIndex) {
+    switch (self.colorSeg.selectedIndex) {
         case 1: colors = SFColorOptionWhite; break;
         case 2: colors = (SFColorOptionWhite | SFColorOptionBlack); break;
         default: colors = SFColorOptionBlack; break;
@@ -785,7 +1060,7 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
 - (void)applySettingsToController {
     if (!self.controller) return;
     self.controller.aiColors = [self selectedAIColors];
-    switch (self.strengthSeg.selectedSegmentIndex) {
+    switch (self.strengthSeg.selectedIndex) {
         case 0:
             self.controller.options.depth = 6; self.controller.options.skillLevel = 10;
             self.controller.options.movetimeMs = 300; break;
