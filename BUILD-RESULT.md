@@ -183,3 +183,27 @@ a move played while the engine is searched is never overwritten by the stale eng
   movement clamped to the root view bounds); a drag ending on the button suppresses the
   tap toggle (`floatButtonTapped` + `dragMoved` guard). Panel drags move the whole panel
   (pan cancels control touches once dragging starts; plain taps still activate controls).
+
+---
+
+# Tweak board discovery for coach/lesson screens — VERIFIED BUILD (2026-12-19)
+
+- Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50441066304
+  (attempt 1, head commit `3ca12cc`; artifact `Chess44Tweak-dylib` id 17289394299, 75.4 MB).
+- Bug (device, screenshot): in a vs-Zach coach game the panel reported "No game board
+  found — open a game first." Cause: discovery only accepted the exact `CHBoardView`
+  class under a Normal window's `rootViewController.view`; coach/lesson boards and
+  LiveContainer hosting do not match that shape. Game extraction also required
+  `[board chessGame]` to be a `CHGame`.
+- Fix (`Tweak/CH44Tweak.mm`): collect views from all sub-Alert windows; prefer exact
+  `CHBoardView` with a resolvable game, then any "Board"-named visible view, then any
+  visible view, whose responder chain reaches a game. Game resolution tries the object
+  itself plus `chessGame`/`game`/`gameModel`/`chessModel`/`model` accessors on every
+  responder, accepting `CHGame` instances or CHGame-shaped (FEN-selector) objects.
+- Context detection is now two-pass: pass 1 scans the FULL responder chain for
+  live-protocol conformance or live/daily/legacy controllers (online anywhere in the
+  chain refuses, regardless of nearer offline-looking screens); pass 2 positively
+  identifies offline screens, including class-name Coach/Lesson matches
+  (`SFGameContextVsComputerOffline`, detail "Coach/lesson game (offline).").
+- Still device-unverified for this specific screen; the panel status line now
+  distinguishes no-board / board-without-game / unknown-context / ready for diagnosis.
