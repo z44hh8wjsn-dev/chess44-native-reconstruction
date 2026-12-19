@@ -20,6 +20,7 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <string.h>
@@ -264,6 +265,502 @@ static NSArray<NSString *> *CH44LegalMovesFromObject(id obj) {
 }
 
 // ---------------------------------------------------------------------------
+// Reconstructed-position engine (SwiftUI bot boards): the position is read
+// from the 64 SwiftChessBoard square views' accessibility labels
+// (device-verified format: "Black Rook h8"), legal moves are generated
+// locally, and moves are applied by tapping the source/destination
+// squares. Board index: rank*8+file, rank 0 = rank 1, file 0 = file a.
+// ---------------------------------------------------------------------------
+
+typedef struct { int from, to; char promo; BOOL isEP; BOOL castleK; BOOL castleQ; } CH44Move;
+
+static void CH44AddMove(CH44Move *ms, int *n, int cap, int from, int to, char promo, BOOL ep, BOOL ck, BOOL cq) {
+    if (*n < cap) { ms[*n] = (CH44Move){from, to, promo, ep, ck, cq}; (*n)++; }
+}
+
+static BOOL CH44SqAttacked(const char b[64], int sq, BOOL byWhite) {
+    int f = sq % 8, r = sq / 8;
+    int pr = byWhite ? r - 1 : r + 1;
+    for (int df = -1; df <= 1; df += 2) {
+        int pf = f + df;
+        if (pf >= 0 && pf < 8 && pr >= 0 && pr < 8 && b[pr * 8 + pf] == (byWhite ? 'P' : 'p')) return YES;
+    }
+    static const int kN[8][2] = {{1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2}};
+    for (int i = 0; i < 8; i++) {
+        int nf = f + kN[i][0], nr = r + kN[i][1];
+        if (nf >= 0 && nf < 8 && nr >= 0 && nr < 8 && b[nr * 8 + nf] == (byWhite ? 'N' : 'n')) return YES;
+    }
+    for (int df = -1; df <= 1; df++) for (int dr = -1; dr <= 1; dr++) {
+        if (!df && !dr) continue;
+        int nf = f + df, nr = r + dr;
+        if (nf >= 0 && nf < 8 && nr >= 0 && nr < 8 && b[nr * 8 + nf] == (byWhite ? 'K' : 'k')) return YES;
+    }
+    static const int kOrth[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
+    static const int kDiag[4][2] = {{1,1},{1,-1},{-1,1},{-1,-1}};
+    for (int d = 0; d < 4; d++) {
+        int nf = f, nr = r;
+        for (;;) {
+            nf += kOrth[d][0]; nr += kOrth[d][1];
+            if (nf < 0 || nf > 7 || nr < 0 || nr > 7) break;
+            char c = b[nr * 8 + nf];
+            if (c == '.') continue;
+            if (byWhite ? (c == 'R' || c == 'Q') : (c == 'r' || c == 'q')) return YES;
+            break;
+        }
+        nf = f; nr = r;
+        for (;;) {
+            nf += kDiag[d][0]; nr += kDiag[d][1];
+            if (nf < 0 || nf > 7 || nr < 0 || nr > 7) break;
+            char c = b[nr * 8 + nf];
+            if (c == '.') continue;
+            if (byWhite ? (c == 'B' || c == 'Q') : (c == 'b' || c == 'q')) return YES;
+            break;
+        }
+    }
+    return NO;
+}
+
+static void CH44ApplyMoveToBoard(const char b[64], CH44Move m, char out[64]) {
+    memcpy(out, b, 64);
+    char p = out[m.from];
+    out[m.from] = '.';
+    out[m.to] = m.promo ? (isupper((unsigned char)p) ? toupper((unsigned char)m.promo) : m.promo) : p;
+    if (m.isEP) out[(m.from / 8) * 8 + (m.to % 8)] = '.';
+    if (m.castleK) {
+        int rank = (m.from / 8) * 8;
+        out[rank + 5] = out[rank + 7];
+        out[rank + 7] = '.';
+    }
+    if (m.castleQ) {
+        int rank = (m.from / 8) * 8;
+        out[rank + 3] = out[rank + 0];
+        out[rank + 0] = '.';
+    }
+}
+
+static NSArray<NSString *> *CH44GenLegalMovesLAN(const char b[64], BOOL white, int castling, int epIdx) {
+    CH44Move ms[256];
+    int n = 0;
+    static const int kN[8][2] = {{1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2}};
+    static const int kK[8][2] = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}};
+    static const int kOrth[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
+    static const int kDiag[4][2] = {{1,1},{1,-1},{-1,1},{-1,-1}};
+    for (int sq = 0; sq < 64; sq++) {
+        char p = b[sq];
+        if (p == '.') continue;
+        if (white != (BOOL)isupper((unsigned char)p)) continue;
+        int f = sq % 8, r = sq / 8;
+        char up = toupper((unsigned char)p);
+        if (up == 'P') {
+            int dir = white ? 8 : -8;
+            int startRank = white ? 1 : 6;
+            int promoRank = white ? 7 : 0;
+            int one = sq + dir;
+            if (one >= 0 && one < 64 && b[one] == '.') {
+                if (one / 8 == promoRank) {
+                    for (char pr : {'q', 'r', 'b', 'n'}) CH44AddMove(ms, &n, 256, sq, one, pr, NO, NO, NO);
+                } else {
+                    CH44AddMove(ms, &n, 256, sq, one, 0, NO, NO, NO);
+                    int two = sq + dir * 2;
+                    if (r == startRank && b[two] == '.') CH44AddMove(ms, &n, 256, sq, two, 0, NO, NO, NO);
+                }
+            }
+            for (int df = -1; df <= 1; df += 2) {
+                int nf = f + df;
+                if (nf < 0 || nf > 7) continue;
+                int to = sq + dir + df;
+                if (to < 0 || to >= 64) continue;
+                char t = b[to];
+                BOOL enemy = t != '.' && (white != (BOOL)isupper((unsigned char)t));
+                if (enemy) {
+                    if (to / 8 == promoRank) {
+                        for (char pr : {'q', 'r', 'b', 'n'}) CH44AddMove(ms, &n, 256, sq, to, pr, NO, NO, NO);
+                    } else {
+                        CH44AddMove(ms, &n, 256, sq, to, 0, NO, NO, NO);
+                    }
+                } else if (to == epIdx) {
+                    CH44AddMove(ms, &n, 256, sq, to, 0, YES, NO, NO);
+                }
+            }
+        } else if (up == 'N' || up == 'K') {
+            const int (*dirs)[2] = (up == 'N') ? kN : kK;
+            for (int i = 0; i < 8; i++) {
+                int nf = f + dirs[i][0], nr = r + dirs[i][1];
+                if (nf < 0 || nf > 7 || nr < 0 || nr > 7) continue;
+                char t = b[nr * 8 + nf];
+                if (t == '.' || white != (BOOL)isupper((unsigned char)t)) CH44AddMove(ms, &n, 256, sq, nr * 8 + nf, 0, NO, NO, NO);
+            }
+            if (up == 'K') {
+                if (white && sq == 4) {
+                    if ((castling & 1) && b[7] == 'R' && b[5] == '.' && b[6] == '.' &&
+                        !CH44SqAttacked(b, 4, NO) && !CH44SqAttacked(b, 5, NO) && !CH44SqAttacked(b, 6, NO)) {
+                        CH44AddMove(ms, &n, 256, sq, 6, 0, NO, YES, NO);
+                    }
+                    if ((castling & 2) && b[0] == 'R' && b[3] == '.' && b[2] == '.' && b[1] == '.' &&
+                        !CH44SqAttacked(b, 4, NO) && !CH44SqAttacked(b, 3, NO) && !CH44SqAttacked(b, 2, NO)) {
+                        CH44AddMove(ms, &n, 256, sq, 2, 0, NO, NO, YES);
+                    }
+                }
+                if (!white && sq == 60) {
+                    if ((castling & 4) && b[63] == 'r' && b[61] == '.' && b[62] == '.' &&
+                        !CH44SqAttacked(b, 60, YES) && !CH44SqAttacked(b, 61, YES) && !CH44SqAttacked(b, 62, YES)) {
+                        CH44AddMove(ms, &n, 256, sq, 62, 0, NO, YES, NO);
+                    }
+                    if ((castling & 8) && b[56] == 'r' && b[59] == '.' && b[58] == '.' && b[57] == '.' &&
+                        !CH44SqAttacked(b, 60, YES) && !CH44SqAttacked(b, 59, YES) && !CH44SqAttacked(b, 58, YES)) {
+                        CH44AddMove(ms, &n, 256, sq, 58, 0, NO, NO, YES);
+                    }
+                }
+            }
+        } else {
+            const int (*sets[2])[2] = {NULL, NULL};
+            int setCount = 0;
+            if (up == 'B' || up == 'Q') sets[setCount++] = kDiag;
+            if (up == 'R' || up == 'Q') sets[setCount++] = kOrth;
+            for (int s = 0; s < setCount; s++) {
+                for (int d = 0; d < 4; d++) {
+                    int nf = f, nr = r;
+                    for (;;) {
+                        nf += sets[s][d][0];
+                        nr += sets[s][d][1];
+                        if (nf < 0 || nf > 7 || nr < 0 || nr > 7) break;
+                        int to = nr * 8 + nf;
+                        char t = b[to];
+                        if (t == '.') {
+                            CH44AddMove(ms, &n, 256, sq, to, 0, NO, NO, NO);
+                        } else {
+                            if (white != (BOOL)isupper((unsigned char)t)) CH44AddMove(ms, &n, 256, sq, to, 0, NO, NO, NO);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    NSMutableArray *out = [NSMutableArray array];
+    char kingChar = white ? 'K' : 'k';
+    for (int i = 0; i < n; i++) {
+        char nb[64];
+        CH44ApplyMoveToBoard(b, ms[i], nb);
+        int ksq = -1;
+        for (int sq = 0; sq < 64; sq++) if (nb[sq] == kingChar) { ksq = sq; break; }
+        if (ksq < 0 || CH44SqAttacked(nb, ksq, !white)) continue;
+        NSString *uci = [NSString stringWithFormat:@"%c%c%c%c%@", 'a' + (ms[i].from % 8), '1' + (ms[i].from / 8),
+                                                  'a' + (ms[i].to % 8), '1' + (ms[i].to / 8),
+                                                  ms[i].promo ? [NSString stringWithFormat:@"%c", ms[i].promo] : @""];
+        [out addObject:uci];
+    }
+    return [out copy];
+}
+
+// Parse a square accessibility label. Device format: "Black Rook h8";
+// empty squares carry no piece word (e.g. "Empty e4" or just "e4").
+// Returns YES when a square token was found; pieceOut is 0 for empty.
+static BOOL CH44ParseSquareLabel(NSString *label, int *sqOut, char *pieceOut) {
+    if (![label isKindOfClass:[NSString class]] || !label.length) return NO;
+    NSArray *toks = [label componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    int sq = -1;
+    BOOL isWhite = NO, sawColor = NO;
+    char piece = 0;
+    for (NSString *tok in toks) {
+        NSString *low = [tok lowercaseString];
+        if (tok.length == 2) {
+            unichar c0 = [tok characterAtIndex:0], c1 = [tok characterAtIndex:1];
+            if (c0 >= 'a' && c0 <= 'h' && c1 >= '1' && c1 <= '8') sq = (c1 - '1') * 8 + (c0 - 'a');
+        }
+        if ([low isEqualToString:@"white"]) { isWhite = YES; sawColor = YES; }
+        if ([low isEqualToString:@"black"]) { isWhite = NO; sawColor = YES; }
+        if ([low isEqualToString:@"pawn"]) piece = 'P';
+        else if ([low isEqualToString:@"knight"]) piece = 'N';
+        else if ([low isEqualToString:@"bishop"]) piece = 'B';
+        else if ([low isEqualToString:@"rook"]) piece = 'R';
+        else if ([low isEqualToString:@"queen"]) piece = 'Q';
+        else if ([low isEqualToString:@"king"]) piece = 'K';
+    }
+    if (sq < 0) return NO;
+    *sqOut = sq;
+    *pieceOut = (piece && sawColor) ? (isWhite ? piece : tolower((unsigned char)piece)) : 0;
+    return YES;
+}
+
+static BOOL CH44SquareIsSelected(id sq) {
+    if (!sq) return NO;
+    @try {
+        if ([sq respondsToSelector:NSSelectorFromString(@"isSelected")]) {
+            return CH44BoolCall(sq, NSSelectorFromString(@"isSelected"));
+        }
+        id v = [sq valueForKey:@"isSelected"];
+        if ([v isKindOfClass:[NSNumber class]]) return [v boolValue];
+    } @catch (id e) {}
+    return NO;
+}
+
+// Synthetic tap through the window's event dispatch (guarded: every
+// private selector is existence-checked first — objc_msgSend to an
+// unimplemented selector crashes rather than throwing).
+static BOOL CH44SyntheticTap(UIView *targetView) {
+    if (!targetView) return NO;
+    UIWindow *win = targetView.window;
+    if (!win) return NO;
+    SEL initTouchSel = NSSelectorFromString(@"initAtPoint:inView:");
+    SEL setPhaseSel = NSSelectorFromString(@"setPhase:");
+    SEL evSel = NSSelectorFromString(@"_initWithTouch:");
+    if (![[UITouch class] instancesRespondToSelector:initTouchSel]) return NO;
+    if (![[UITouch class] instancesRespondToSelector:setPhaseSel]) return NO;
+    if (![[UIEvent class] instancesRespondToSelector:evSel]) {
+        evSel = NSSelectorFromString(@"initWithTouch:");
+        if (![[UIEvent class] instancesRespondToSelector:evSel]) return NO;
+    }
+    CGPoint pt = CGPointMake(targetView.bounds.size.width / 2.0, targetView.bounds.size.height / 2.0);
+    UITouch *touch = nil;
+    @try {
+        touch = ((id (*)(id, SEL, CGPoint, id))objc_msgSend)([[UITouch alloc] init], initTouchSel, pt, targetView);
+    } @catch (id e) { return NO; }
+    if (!touch) return NO;
+    __block UITouch *t = touch;
+    __block UIWindow *w = win;
+    __block SEL ev = evSel;
+    void (^sendPhase)(UITouchPhase) = ^(UITouchPhase phase) {
+        @try {
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(t, setPhaseSel, (NSInteger)phase);
+            @try { [t setValue:@(CACurrentMediaTime()) forKey:@"timestamp"]; } @catch (id e2) {}
+            UIEvent *event = ((id (*)(id, SEL, id))objc_msgSend)([[UIEvent alloc] init], ev, t);
+            [w sendEvent:event];
+        } @catch (id e) {}
+    };
+    sendPhase(UITouchPhaseBegan);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        sendPhase(UITouchPhaseEnded);
+    });
+    return YES;
+}
+
+// Fallback tap: invoke a gesture recognizer's target action directly
+// (state forced to Began via KVC; every step @try-guarded).
+static BOOL CH44TapViaRecognizers(UIView *v) {
+    UIView *cur = v;
+    int depth = 0;
+    while (cur && depth < 7) {
+        for (UIGestureRecognizer *gr in cur.gestureRecognizers) {
+            @try {
+                @try { [gr setValue:@(1) forKey:@"state"]; } @catch (id e) {}
+                id targets = [gr valueForKey:@"_targets"];
+                if (![targets isKindOfClass:[NSArray class]]) continue;
+                for (id info in (NSArray *)targets) {
+                    id tgt = nil;
+                    SEL act = NULL;
+                    @try { tgt = [info valueForKey:@"target"]; } @catch (id e) {}
+                    @try {
+                        id av = [info valueForKey:@"action"];
+                        if ([av isKindOfClass:[NSValue class]]) act = (SEL)[av pointerValue];
+                    } @catch (id e) {}
+                    if (tgt && act && [tgt respondsToSelector:act]) {
+                        ((void (*)(id, SEL, id))objc_msgSend)(tgt, act, gr);
+                        return YES;
+                    }
+                }
+            } @catch (id e) {}
+        }
+        cur = cur.superview;
+        depth++;
+    }
+    return NO;
+}
+
+// Reconstructed game state for SwiftUI bot/coach boards whose game object
+// is not reachable: FEN is rebuilt from square labels on every poll;
+// side-to-move/castling/en-passant/clocks are tracked by diffing
+// successive reconstructions (castling rights inferred from king/rook
+// home squares — the one unobservable FEN field).
+@interface CH44ReconstructedModel : NSObject
+@property (nonatomic, strong) NSDictionary *squareViews; // NSNumber(idx) -> UIView
+@property (nonatomic, strong) NSString *boardStr;        // 64 chars, a1 = idx 0
+@property (nonatomic, assign) BOOL boardReady;
+@property (nonatomic, strong) NSString *prevBoardStr;
+@property (nonatomic, assign) char sideToMove;           // 'w' / 'b'
+@property (nonatomic, assign) BOOL trackerSeeded;
+@property (nonatomic, assign) int halfmove;
+@property (nonatomic, assign) int fullmove;
+@property (nonatomic, assign) int epIdx;
+@property (nonatomic, strong) NSString *lastApplyKey;
+@property (nonatomic, assign) NSTimeInterval lastApplyTime;
++ (instancetype)sharedModel;
+- (BOOL)updateWithSquareViews:(NSArray *)views;
+- (NSString *)currentFEN;
+- (NSArray<NSString *> *)legalMovesUCI;
+- (BOOL)applyUCIMove:(NSString *)uci;
+@end
+
+@implementation CH44ReconstructedModel
+
++ (instancetype)sharedModel {
+    static CH44ReconstructedModel *s;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [[CH44ReconstructedModel alloc] init]; });
+    return s;
+}
+
+- (BOOL)updateWithSquareViews:(NSArray *)views {
+    char b[65];
+    memset(b, '.', 64);
+    b[64] = '\0';
+    NSMutableDictionary *map = [NSMutableDictionary dictionary];
+    for (id v in views) {
+        if (![v isKindOfClass:[UIView class]]) continue;
+        NSString *label = nil;
+        @try { label = ((UIView *)v).accessibilityLabel; } @catch (id e) {}
+        int sq = -1;
+        char piece = 0;
+        if (CH44ParseSquareLabel(label, &sq, &piece)) {
+            b[sq] = piece ? piece : '.';
+            map[@(sq)] = v;
+        }
+    }
+    BOOL hasK = NO, hask = NO;
+    for (int i = 0; i < 64; i++) {
+        if (b[i] == 'K') hasK = YES;
+        if (b[i] == 'k') hask = YES;
+    }
+    if (map.count != 64 || !hasK || !hask) {
+        _boardReady = NO;
+        return NO;
+    }
+    _squareViews = [map copy];
+    _boardStr = [NSString stringWithCString:b encoding:NSASCIIStringEncoding];
+    _boardReady = YES;
+    return YES;
+}
+
+- (int)castlingMask {
+    if (!_boardReady) return 0;
+    const char *b = _boardStr.UTF8String;
+    int m = 0;
+    if (b[4] == 'K') {
+        if (b[7] == 'R') m |= 1;
+        if (b[0] == 'R') m |= 2;
+    }
+    if (b[60] == 'k') {
+        if (b[63] == 'r') m |= 4;
+        if (b[56] == 'r') m |= 8;
+    }
+    return m;
+}
+
+- (NSString *)currentFEN {
+    if (!_boardReady) return nil;
+    const char *cur = _boardStr.UTF8String;
+    if (!_trackerSeeded) {
+        _sideToMove = 'w';
+        // Seed: a selected square belongs to the side to move (the human's
+        // own selection); default White (bot games start White to move).
+        for (int i = 0; i < 64; i++) {
+            if (cur[i] != '.' && CH44SquareIsSelected(_squareViews[@(i)])) {
+                _sideToMove = isupper((unsigned char)cur[i]) ? 'w' : 'b';
+                break;
+            }
+        }
+        _halfmove = 0;
+        _fullmove = 1;
+        _epIdx = -1;
+        _trackerSeeded = YES;
+    } else if (_prevBoardStr && [_prevBoardStr isEqualToString:_boardStr]) {
+        // unchanged position: tracker state stands
+    } else if (_prevBoardStr) {
+        const char *prev = _prevBoardStr.UTF8String;
+        char mover = 0;
+        BOOL pawnMoved = NO, capture = NO;
+        int newEP = -1;
+        for (int i = 0; i < 64; i++) {
+            if (prev[i] == cur[i]) continue;
+            char c = cur[i];
+            if (c != '.') {
+                mover = isupper((unsigned char)c) ? 'w' : 'b';
+                if (prev[i] != '.') capture = YES;
+                if (toupper((unsigned char)c) == 'P') {
+                    pawnMoved = YES;
+                    for (int j = 0; j < 64; j++) {
+                        if (prev[j] == c && cur[j] == '.' && (j % 8) == (i % 8) && abs(j / 8 - i / 8) == 2) {
+                            newEP = (i % 8) + (((i / 8) + (j / 8)) / 2) * 8;
+                        }
+                    }
+                }
+            }
+        }
+        if (mover) {
+            if (pawnMoved && !capture) {
+                // possible en-passant capture: pawn arrived diagonally on empty square
+                for (int i = 0; i < 64; i++) {
+                    if (prev[i] != cur[i] && cur[i] != '.' && toupper((unsigned char)cur[i]) == 'P' && prev[i] == '.') capture = YES;
+                }
+            }
+            _sideToMove = (mover == 'w') ? 'b' : 'w';
+            _halfmove = (pawnMoved || capture) ? 0 : _halfmove + 1;
+            if (mover == 'b') _fullmove++;
+            _epIdx = newEP;
+        }
+    }
+    _prevBoardStr = _boardStr;
+    // Build FEN.
+    NSMutableString *fen = [NSMutableString string];
+    for (int r = 7; r >= 0; r--) {
+        int empty = 0;
+        for (int f = 0; f < 8; f++) {
+            char c = cur[r * 8 + f];
+            if (c == '.') {
+                empty++;
+            } else {
+                if (empty) { [fen appendFormat:@"%d", empty]; empty = 0; }
+                [fen appendFormat:@"%c", c];
+            }
+        }
+        if (empty) [fen appendFormat:@"%d", empty];
+        if (r > 0) [fen appendString:@"/"];
+    }
+    int mask = [self castlingMask];
+    NSMutableString *cast = [NSMutableString string];
+    if (mask & 1) [cast appendString:@"K"];
+    if (mask & 2) [cast appendString:@"Q"];
+    if (mask & 4) [cast appendString:@"k"];
+    if (mask & 8) [cast appendString:@"q"];
+    NSString *epStr = _epIdx >= 0 ? [NSString stringWithFormat:@"%c%c", 'a' + (_epIdx % 8), '1' + (_epIdx / 8)] : @"-";
+    [fen appendFormat:@" %c %@ %@ %d %d", _sideToMove, cast.length ? cast : @"-", epStr, _halfmove, _fullmove];
+    return [fen copy];
+}
+
+- (NSArray<NSString *> *)legalMovesUCI {
+    if (!_boardReady) return nil;
+    (void)[self currentFEN]; // advance the tracker first
+    char b[64];
+    const char *s = _boardStr.UTF8String;
+    for (int i = 0; i < 64; i++) b[i] = s[i];
+    return CH44GenLegalMovesLAN(b, _sideToMove == 'w', [self castlingMask], _epIdx);
+}
+
+- (BOOL)applyUCIMove:(NSString *)uci {
+    if (!_boardReady || uci.length < 4) return NO;
+    int sf = [uci characterAtIndex:0] - 'a', sr = [uci characterAtIndex:1] - '1';
+    int df = [uci characterAtIndex:2] - 'a', dr = [uci characterAtIndex:3] - '1';
+    if (sf < 0 || sf > 7 || sr < 0 || sr > 7 || df < 0 || df > 7 || dr < 0 || dr > 7) return NO;
+    NSString *key = [NSString stringWithFormat:@"%@|%@", [self currentFEN] ?: @"", uci];
+    NSTimeInterval now = CACurrentMediaTime();
+    if ([key isEqualToString:_lastApplyKey] && now - _lastApplyTime < 5.0) return NO; // tap-loop guard
+    _lastApplyKey = [key copy];
+    _lastApplyTime = now;
+    UIView *src = _squareViews[@(sr * 8 + sf)];
+    UIView *dst = _squareViews[@(dr * 8 + df)];
+    if (!src || !dst) return NO;
+    BOOL ok = CH44SyntheticTap(src);
+    if (!ok) ok = CH44TapViaRecognizers(src);
+    __block UIView *d = dst;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!CH44SyntheticTap(d)) (void)CH44TapViaRecognizers(d);
+    });
+    return ok;
+}
+
+@end
+
+// ---------------------------------------------------------------------------
 // Model adapter: SFGameModel over a live CHGame instance (dynamic calls).
 // Char rank/file values are forwarded unchanged to CHGame; the controller's
 // basis probe therefore learns CHGame's own basis automatically.
@@ -281,11 +778,22 @@ static NSArray<NSString *> *CH44LegalMovesFromObject(id obj) {
     return self;
 }
 
+- (CH44ReconstructedModel *)reconModel {
+    return [_game isKindOfClass:[CH44ReconstructedModel class]] ? (CH44ReconstructedModel *)_game : nil;
+}
+
 - (NSString *)sf_fenForCurrentPosition {
+    CH44ReconstructedModel *recon = [self reconModel];
+    if (recon) return [recon currentFEN];
     return CH44FENFromObject(_game);
 }
 
 - (BOOL)sf_whiteToMove {
+    CH44ReconstructedModel *recon = [self reconModel];
+    if (recon) {
+        NSArray *p = [[recon currentFEN] componentsSeparatedByString:@" "];
+        return p.count > 1 && [p[1] isEqualToString:@"w"];
+    }
     if ([_game respondsToSelector:NSSelectorFromString(@"whiteToMove")]) {
         return CH44BoolCall(_game, NSSelectorFromString(@"whiteToMove"));
     }
@@ -294,6 +802,11 @@ static NSArray<NSString *> *CH44LegalMovesFromObject(id obj) {
 }
 
 - (BOOL)sf_blackToMove {
+    CH44ReconstructedModel *recon = [self reconModel];
+    if (recon) {
+        NSArray *p = [[recon currentFEN] componentsSeparatedByString:@" "];
+        return p.count > 1 && [p[1] isEqualToString:@"b"];
+    }
     if ([_game respondsToSelector:NSSelectorFromString(@"blackToMove")]) {
         return CH44BoolCall(_game, NSSelectorFromString(@"blackToMove"));
     }
@@ -302,6 +815,8 @@ static NSArray<NSString *> *CH44LegalMovesFromObject(id obj) {
 }
 
 - (BOOL)sf_hasLegalMoves {
+    CH44ReconstructedModel *recon = [self reconModel];
+    if (recon) return [recon legalMovesUCI].count > 0;
     if ([_game respondsToSelector:NSSelectorFromString(@"hasLegalMoves")]) {
         return CH44BoolCall(_game, NSSelectorFromString(@"hasLegalMoves"));
     }
@@ -320,6 +835,8 @@ static NSArray<NSString *> *CH44LegalMovesFromObject(id obj) {
 }
 
 - (NSArray<NSString *> *)sf_allLegalMovesLAN {
+    CH44ReconstructedModel *recon = [self reconModel];
+    if (recon) return [recon legalMovesUCI];
     return CH44LegalMovesFromObject(_game);
 }
 
@@ -327,6 +844,17 @@ static NSArray<NSString *> *CH44LegalMovesFromObject(id obj) {
                       destRank:(char)destRank   file:(char)destFile {
     id g = _game;
     if (!g) return NO;
+    CH44ReconstructedModel *recon = [self reconModel];
+    if (recon) {
+        int sf, sr, df, dr;
+        if (!CH44NormalizeSquare(sourceFile, sourceRank, &sf, &sr) ||
+            !CH44NormalizeSquare(destFile, destRank, &df, &dr)) return NO;
+        NSString *uci4 = [NSString stringWithFormat:@"%c%c%c%c", 'a' + sf, '1' + sr, 'a' + df, '1' + dr];
+        for (NSString *m in [recon legalMovesUCI]) {
+            if ([m hasPrefix:uci4]) return YES;
+        }
+        return NO;
+    }
     // 1) Native char validator (CHGame and kin), signature-verified.
     NSArray *validatorNames = @[@"isValidMoveFromSourceRank:SourceFile:DestRank:DestFile:",
                                 @"isLegalMoveFromSourceRank:SourceFile:DestRank:DestFile:",
@@ -359,9 +887,18 @@ static NSArray<NSString *> *CH44LegalMovesFromObject(id obj) {
 
 - (BOOL)sf_applyMoveFromRank:(char)sourceRank file:(char)sourceFile
                     destRank:(char)destRank   file:(char)destFile
-               promotedPiece:(char)promotedPiece {
+                promotedPiece:(char)promotedPiece {
     id g = _game;
     if (!g) return NO;
+    CH44ReconstructedModel *recon = [self reconModel];
+    if (recon) {
+        int sf, sr, df, dr;
+        if (!CH44NormalizeSquare(sourceFile, sourceRank, &sf, &sr) ||
+            !CH44NormalizeSquare(destFile, destRank, &df, &dr)) return NO;
+        NSString *uci = [NSString stringWithFormat:@"%c%c%c%c%@", 'a' + sf, '1' + sr, 'a' + df, '1' + dr,
+                                                  promotedPiece ? [NSString stringWithFormat:@"%c", promotedPiece] : @""];
+        return [recon applyUCIMove:uci];
+    }
     Class moveCls = NSClassFromString(@"CHMoveSourceDestination");
     SEL playSel = NSSelectorFromString(@"playSourceDestinationMove:validateMove:animated:nonFatalCode:");
     SEL initSel = NSSelectorFromString(@"initSR:SF:DR:DF:PP:");
@@ -697,6 +1234,7 @@ static int CH44DiagBoardNamed = 0, CH44DiagGameChains = 0, CH44DiagGameVCs = 0;
 static NSString *CH44DiagBoardClasses = nil;
 static NSString *CH44DiagVCClasses = nil;
 static NSString *CH44DiagExtra = nil;
+static NSArray *CH44DiagSquareViews = nil;
 
 static NSString *CH44TopClassNames(NSDictionary *counts, int limit) {
     if (!counts.count) return @"-";
@@ -890,6 +1428,71 @@ static NSString *CH44BuildExtraDiag(NSArray *all, NSArray *vcs) {
     if (container) {
         [parts addObject:[NSString stringWithFormat:@"holder: %@", NSStringFromClass([container class])]];
     }
+    // Board superview chain, interactive-layer methods, reconstruction probe.
+    {
+        id repSq2 = nil, repDrag = nil;
+        for (id v in all) {
+            NSString *nm = NSStringFromClass([v class]);
+            if (!repSq2 && [nm containsString:@"SquareView"]) repSq2 = v;
+            if (!repDrag && [nm containsString:@"DragOrMove"]) repDrag = v;
+            if (repSq2 && repDrag) break;
+        }
+        if (repSq2) {
+            NSMutableArray *chain = [NSMutableArray array];
+            UIView *c = (UIView *)repSq2;
+            int d = 0;
+            while (c && d < 8) {
+                NSString *cn = NSStringFromClass([c class]);
+                NSRange dot = [cn rangeOfString:@"." options:NSBackwardsSearch];
+                if (dot.location != NSNotFound) cn = [cn substringFromIndex:dot.location + 1];
+                if (cn.length > 26) cn = [cn substringToIndex:26];
+                [chain addObject:cn];
+                c = c.superview;
+                d++;
+            }
+            [parts addObject:[NSString stringWithFormat:@"chain:%@", [chain componentsJoinedByString:@"/"]]];
+        }
+        NSMutableArray *bm = [NSMutableArray array];
+        NSMutableSet *bseen = [NSMutableSet set];
+        NSMutableArray *bclasses = [NSMutableArray array];
+        if (repSq2) [bclasses addObject:[repSq2 class]];
+        if (repDrag) [bclasses addObject:[repDrag class]];
+        NSArray *bkw = @[@"tap", @"handle", @"select", @"drag", @"touch", @"press", @"move", @"began", @"ended"];
+        for (Class bc in bclasses) {
+            unsigned int mc = 0;
+            Method *ms = class_copyMethodList(bc, &mc);
+            for (unsigned int i = 0; i < mc && (int)bm.count < 12; i++) {
+                NSString *mn = NSStringFromSelector(method_getName(ms[i]));
+                NSString *low = [mn lowercaseString];
+                BOOL hit = NO;
+                for (NSString *kw in bkw) if ([low containsString:kw]) { hit = YES; break; }
+                if (hit && ![bseen containsObject:mn]) {
+                    [bseen addObject:mn];
+                    [bm addObject:mn];
+                }
+            }
+            free(ms);
+        }
+        if (bm.count) [parts addObject:[NSString stringWithFormat:@"bmeth:%@", [bm componentsJoinedByString:@","]]];
+        CH44ReconstructedModel *rm = [CH44ReconstructedModel sharedModel];
+        NSMutableArray *sqViews = [NSMutableArray array];
+        for (id v in all) {
+            if ([NSStringFromClass([v class]) containsString:@"SquareView"]) [sqViews addObject:v];
+        }
+        [rm updateWithSquareViews:sqViews];
+        NSString *rfen = [rm currentFEN];
+        if (rfen) {
+            NSString *bf = [[rfen componentsSeparatedByString:@" "] firstObject];
+            [parts addObject:[NSString stringWithFormat:@"recon:OK %@", bf]];
+        } else {
+            NSMutableArray *labs = [NSMutableArray array];
+            for (id v in sqViews) {
+                if ([[(UIView *)v accessibilityLabel] length]) [labs addObject:[(UIView *)v accessibilityLabel]];
+                if (labs.count >= 6) break;
+            }
+            [parts addObject:[NSString stringWithFormat:@"recon:FAIL %@", [labs componentsJoinedByString:@"|"]]];
+        }
+    }
     return parts.count ? [parts componentsJoinedByString:@" "] : @"-";
 }
 
@@ -956,6 +1559,13 @@ static id CH44FindBoardView(void) {
         CH44DiagVCClasses = CH44TopClassNames(vcCounts, 6);
     }
     CH44DiagExtra = CH44BuildExtraDiag(all, vcs);
+    {
+        NSMutableArray *sqViews = [NSMutableArray array];
+        for (id v in all) {
+            if ([NSStringFromClass([v class]) containsString:@"SquareView"]) [sqViews addObject:v];
+        }
+        CH44DiagSquareViews = [sqViews copy];
+    }
 
     id exact = nil;
     id boardNamedNoGame = nil;
@@ -1410,7 +2020,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     // Panel: liquid-glass card — thin-material blur, grey wash, diagonal
     // sheen, hairline border; shadow lives on the outer view, content is
     // clipped by an inner container.
-    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(12, 90, bounds.size.width - 24, 496)];
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(12, 90, bounds.size.width - 24, 540)];
     panel.backgroundColor = [UIColor clearColor];
     CH44StyleGlassShadow(panel);
     panel.hidden = YES;
@@ -1441,7 +2051,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
 
     CGFloat pw = panel.frame.size.width;
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, pw - 40, 24)];
-    title.text = @"Chess44 AI v8";
+    title.text = @"Chess44 AI v9";
     title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     title.textColor = [UIColor labelColor];
     [clip addSubview:title];
@@ -1495,7 +2105,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
 
     CH44Divider(clip, 280, pw);
 
-    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 290, pw - 40, 196)];
+    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 290, pw - 40, 236)];
     self.statusLabel.font = [UIFont systemFontOfSize:12];
     self.statusLabel.textColor = [UIColor secondaryLabelColor];
     self.statusLabel.numberOfLines = 0;
@@ -1675,7 +2285,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     if (!board) {
         if (self.controller || self.gameObj) [self teardownController];
         self.boardView = nil; self.gameObj = nil;
-        [self setStatus:[NSString stringWithFormat:@"No game board found. v8 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"No game board found. v9 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
@@ -1683,7 +2293,17 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     self.boardView = board;
     id game = CH44GameInResponderChain(board);
     if (!game) {
-        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v8 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        // SwiftUI bot boards: reconstruct the position from the square
+        // views' accessibility labels and play through them directly.
+        CH44ReconstructedModel *recon = [CH44ReconstructedModel sharedModel];
+        [recon updateWithSquareViews:CH44DiagSquareViews];
+        if ([recon currentFEN]) {
+            game = recon;
+            CH44DiagGameVia = @"reconstructed";
+        }
+    }
+    if (!game) {
+        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v9 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
