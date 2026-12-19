@@ -329,3 +329,9 @@ a move played while the engine is searched is never overwritten by the stale eng
 - v7 on device: still "game model unavailable", no vm: line. Root cause: Swift object ivars use mangled type names without '@' prefix, so the '@'-only ivar guard skipped the PlayBot viewModel (and all Swift ivars).
 - v8: CH44IvarIsObjectEncoded recognises Swift mangled encodings while still excluding single-char primitive encodings (the v4 crash class); KVC viewModel lookup; deep-scan of representative square/piece/hosting objects; sq:/pc:/hv: diagnostics. Title "Chess44 AI v8".
 - Run 50498103756 SUCCESS, commit 5eab76b. Artifact Chess44Tweak-dylib id 17313995860 (79,054,181 bytes), adhoc signature OK, Mach-O arm64. Device test pending.
+
+
+## Tweak v9 — position reconstruction from square labels — SUCCESS (run 50499712737)
+- Discovery (device diag): SwiftChessBoard SquareView accessibilityLabel reads e.g. "Black Rook h8" — full position observable without the opaque Swift game object.
+- v9: CH44ReconstructedModel rebuilds FEN from the 64 square labels every poll (side-to-move/en-passant/clocks by board diffing; castling inferred from king/rook home squares; tracker reseeds on initial position); local legal-move generator; moves applied by synthetic square taps (UITouch/UIEvent via window event dispatch, gesture-recognizer fallback, anti-loop rate limit). Offline-only guard unchanged.
+- Commits 3efce68 (v9) + 8778af0 (audit fixes). Run 50499712737 SUCCESS. Artifact Chess44Tweak-dylib id 17314342890 (79,068,547 bytes), adhoc signature OK, Mach-O arm64, no compile errors/warnings. Device test pending.
