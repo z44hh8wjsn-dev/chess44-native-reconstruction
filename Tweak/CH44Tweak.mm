@@ -98,11 +98,22 @@ static NSMethodSignature *CH44Sig(id obj, SEL sel) {
     return nil;
 }
 
+// Argument-type probe via the runtime (NSMethodSignature's
+// argumentTypeAtIndex: is not exposed in the iOS SDK headers).
+static BOOL CH44ArgTypeIs(id obj, SEL sel, NSUInteger idx, char want) {
+    if (!obj || !sel) return NO;
+    Method m = class_getInstanceMethod([obj class], sel);
+    if (!m) return NO;
+    char *t = method_copyArgumentType(m, idx);
+    BOOL ok = t && t[0] == want;
+    free(t);
+    return ok;
+}
+
 static BOOL CH44CallStringArg(id obj, SEL sel, NSString *s, BOOL *boolOut) {
     NSMethodSignature *sig = CH44Sig(obj, sel);
     if (!sig || sig.numberOfArguments != 3) return NO;
-    const char *argT = [sig argumentTypeAtIndex:2];
-    if (!argT || argT[0] != '@') return NO;
+    if (!CH44ArgTypeIs(obj, sel, 2, '@')) return NO;
     const char *rt = sig.methodReturnType;
     @try {
         if (rt && (rt[0] == 'B' || rt[0] == 'c')) {
@@ -119,9 +130,7 @@ static BOOL CH44CallStringArg(id obj, SEL sel, NSString *s, BOOL *boolOut) {
 static BOOL CH44CallTwoStringArgs(id obj, SEL sel, NSString *a, NSString *b, BOOL *boolOut) {
     NSMethodSignature *sig = CH44Sig(obj, sel);
     if (!sig || sig.numberOfArguments != 4) return NO;
-    const char *aT = [sig argumentTypeAtIndex:2];
-    const char *bT = [sig argumentTypeAtIndex:3];
-    if (!aT || aT[0] != '@' || !bT || bT[0] != '@') return NO;
+    if (!CH44ArgTypeIs(obj, sel, 2, '@') || !CH44ArgTypeIs(obj, sel, 3, '@')) return NO;
     const char *rt = sig.methodReturnType;
     @try {
         if (rt && (rt[0] == 'B' || rt[0] == 'c')) {
@@ -139,8 +148,7 @@ static BOOL CH44CallCharMove(id obj, SEL sel, char sr, char sf, char dr, char df
     NSMethodSignature *sig = CH44Sig(obj, sel);
     if (!sig || sig.numberOfArguments != 6) return NO;
     for (NSUInteger i = 2; i < 6; i++) {
-        const char *t = [sig argumentTypeAtIndex:i];
-        if (!t || t[0] != 'c') return NO;
+        if (!CH44ArgTypeIs(obj, sel, i, 'c')) return NO;
     }
     const char *rt = sig.methodReturnType;
     @try {
@@ -169,12 +177,14 @@ static NSArray *CH44SquareApplySelectors(void) {
 static BOOL CH44HasUCIApply(id obj) {
     if (!obj) return NO;
     for (NSString *n in CH44UCIApplySelectors()) {
-        NSMethodSignature *sig = CH44Sig(obj, NSSelectorFromString(n));
-        if (sig && sig.numberOfArguments == 3 && [sig argumentTypeAtIndex:2][0] == '@') return YES;
+        SEL sel = NSSelectorFromString(n);
+        NSMethodSignature *sig = CH44Sig(obj, sel);
+        if (sig && sig.numberOfArguments == 3 && CH44ArgTypeIs(obj, sel, 2, '@')) return YES;
     }
     for (NSString *n in CH44SquareApplySelectors()) {
-        NSMethodSignature *sig = CH44Sig(obj, NSSelectorFromString(n));
-        if (sig && sig.numberOfArguments == 4 && [sig argumentTypeAtIndex:2][0] == '@') return YES;
+        SEL sel = NSSelectorFromString(n);
+        NSMethodSignature *sig = CH44Sig(obj, sel);
+        if (sig && sig.numberOfArguments == 4 && CH44ArgTypeIs(obj, sel, 2, '@')) return YES;
     }
     return NO;
 }
