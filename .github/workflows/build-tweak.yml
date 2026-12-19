@@ -60,6 +60,7 @@ jobs:
             NativeStockfish/StockfishAIController.mm \
             Tweak/CH44Tweak.mm \
             -framework Foundation -framework UIKit \
+            -framework CoreGraphics -framework QuartzCore \
             -LNativeStockfish/StockfishLib -lstockfish -lc++ \
             2>&1 | tee tweak-build.log
           ls -lh Chess44Tweak.dylib
