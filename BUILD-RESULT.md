@@ -138,3 +138,31 @@ a move played while the engine is searched is never overwritten by the stale eng
   inside the real app fail closed (move dropped, reason shown in the menu status line).
 - One compile fix during bring-up: `typeof(self)` is unavailable in ObjC++ under
   `-std=c++17` here → explicit `CH44Manager *` locals.
+
+---
+
+# Tweak fixes: CI ad-hoc signing + scene-associated window — VERIFIED BUILD (2026-12-19)
+
+- Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50437987397
+  (attempt 1, head commit `8725408`; artifact `Chess44Tweak-dylib` id 17289311157, 75.4 MB)
+- Bug 1 (device, LiveContainer): dyld rejected the dylib with "missing code signature".
+  Root cause: raw `clang++ -dynamiclib` produced no usable signature; LiveContainer's
+  on-device signer (Security.framework) needs an existing `LC_CODE_SIGNATURE` slot.
+  Fix: CI now ad-hoc signs (`codesign --force --sign - --timestamp=none`) after compiling.
+  Verified in log: `codesign --verify` OK, `CodeDirectory v=20400 ... flags=0x2(adhoc)`.
+  Ad-hoc is only slot reservation — the final trust signature is applied on-device by
+  LiveContainer (or the user's sideloading tool). Two failed attempts en route:
+  `codesign_allocate` without `-a arm64 <size>` prints usage and exits; manual allocate
+  with a guessed 4 MB size produced a malformed slot ("invalid or unsupported format for
+  signature"). Plain `codesign -s -` allocates the correct size itself.
+- Bug 2 (device, LiveContainer): menu invisible, including fullscreen. Root cause: overlay
+  window created via `initWithFrame:` (no `UIWindowScene`) and sized/positioned from
+  `UIScreen.mainScreen.bounds` — scene-based apps do not display sceneless windows, and
+  screen bounds misplace the button inside LiveContainer virtual/multitask windows.
+  Fix (`Tweak/CH44Tweak.mm`): pick the foreground `UIWindowScene`, create the window with
+  `initWithWindowScene:`, frame = `scene.coordinateSpace.bounds`; entry poll now waits for
+  a `UIWindowLevelNormal` window instead of any window (LiveContainer host windows exist
+  from launch, before the guest scene is ready).
+- Still not device-verified: runtime inside real Chess.com under LiveContainer. If the menu
+  still does not appear with this artifact, next diagnostic is a load-probe (did the
+  constructor run / is the tweak folder actually assigned and signed).
