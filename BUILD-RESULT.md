@@ -166,3 +166,20 @@ a move played while the engine is searched is never overwritten by the stale eng
 - Still not device-verified: runtime inside real Chess.com under LiveContainer. If the menu
   still does not appear with this artifact, next diagnostic is a load-probe (did the
   constructor run / is the tweak folder actually assigned and signed).
+
+---
+
+# Tweak UX: touch passthrough + draggable menu — VERIFIED BUILD (2026-12-19)
+
+- Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50439200611
+  (attempt 1, head commit `57af6fa`; artifact `Chess44Tweak-dylib` id 17288959046, 75.4 MB).
+  All steps success including ad-hoc sign + verify.
+- Bug (device): taps reached only the menu; Chess.com underneath was unresponsive. Cause:
+  `CH44OverlayView.hitTest` returns nil for empty areas, but `UIWindow`'s own hitTest then
+  returns the window itself, swallowing the touch. Fix: `CH44PassthroughWindow` subclass
+  returns nil when the hit is the window or its root view — touches fall through to the
+  app except over the button/panel.
+- Drag: `UIPanGestureRecognizer` on the floating button and on the panel (`handleDrag:`,
+  movement clamped to the root view bounds); a drag ending on the button suppresses the
+  tap toggle (`floatButtonTapped` + `dragMoved` guard). Panel drags move the whole panel
+  (pan cancels control touches once dragging starts; plain taps still activate controls).
