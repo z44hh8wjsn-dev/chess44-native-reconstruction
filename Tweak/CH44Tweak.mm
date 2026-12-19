@@ -161,11 +161,14 @@ static id CH44GameFromObject(id obj) {
     SEL sels[] = {
         NSSelectorFromString(@"chessGame"),
         NSSelectorFromString(@"game"),
+        NSSelectorFromString(@"currentGame"),
         NSSelectorFromString(@"gameModel"),
         NSSelectorFromString(@"chessModel"),
         NSSelectorFromString(@"model"),
+        NSSelectorFromString(@"delegate"),
+        NSSelectorFromString(@"dataSource"),
     };
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 8; i++) {
         id v = CH44ObjectCall(obj, sels[i]);
         if (!v) continue;
         if (gameCls && [v isKindOfClass:gameCls]) return v;
@@ -195,33 +198,111 @@ static void CH44CollectViews(UIView *root, NSMutableArray *out) {
     }
 }
 
+// Discovery diagnostics, surfaced in the panel status line so device
+// failures are self-describing in a screenshot (no console access needed).
+static int CH44DiagWindows = 0, CH44DiagViews = 0, CH44DiagExact = 0;
+static int CH44DiagBoardNamed = 0, CH44DiagGameChains = 0, CH44DiagGameVCs = 0;
+
+static void CH44CollectViewControllers(UIViewController *vc, NSMutableArray *out) {
+    if (!vc || [out containsObject:vc]) return;
+    [out addObject:vc];
+    for (UIViewController *child in vc.childViewControllers) CH44CollectViewControllers(child, out);
+    if (vc.presentedViewController) CH44CollectViewControllers(vc.presentedViewController, out);
+}
+
 static id CH44FindBoardView(void) {
     Class boardCls = NSClassFromString(@"CHBoardView");
-    NSMutableArray *all = [NSMutableArray array];
+    Class gameVCCls = NSClassFromString(@"CHGameViewController");
+    CH44DiagWindows = CH44DiagViews = CH44DiagExact = 0;
+    CH44DiagBoardNamed = CH44DiagGameChains = CH44DiagGameVCs = 0;
+
+    // All windows: app list + every scene's windows + delegate window.
+    // (LiveContainer multitask hosting may not surface guest windows in
+    // UIApplication.windows alone.)
+    NSMutableArray *allWindows = [NSMutableArray array];
     for (UIWindow *w in UIApplication.sharedApplication.windows) {
-        if (w.windowLevel >= UIWindowLevelAlert) continue; // our overlay + alerts
-        if (w.hidden) continue;
-        CH44CollectViews(w, all);
+        if (![allWindows containsObject:w]) [allWindows addObject:w];
     }
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)s).windows) {
+            if (![allWindows containsObject:w]) [allWindows addObject:w];
+        }
+    }
+    id delegateWindow = CH44ObjectCall(UIApplication.sharedApplication.delegate, NSSelectorFromString(@"window"));
+    if ([delegateWindow isKindOfClass:[UIWindow class]] && ![allWindows containsObject:delegateWindow]) {
+        [allWindows addObject:delegateWindow];
+    }
+
+    NSMutableArray *all = [NSMutableArray array];
+    NSMutableArray *vcs = [NSMutableArray array];
+    for (UIWindow *w in allWindows) {
+        if (w.windowLevel >= UIWindowLevelAlert) continue; // our overlay + alerts
+        CH44DiagWindows++;
+        CH44CollectViews(w, all);
+        CH44CollectViewControllers(w.rootViewController, vcs);
+    }
+    CH44DiagViews = (int)all.count;
+
     id exact = nil;
+    id boardNamedNoGame = nil;
     for (id v in all) {
-        if (boardCls && [v isKindOfClass:boardCls]) { exact = v; break; }
+        if (boardCls && [v isKindOfClass:boardCls]) {
+            CH44DiagExact++;
+            if (!exact) exact = v;
+        }
     }
     if (exact && CH44GameInResponderChain(exact)) return exact;
-    // Board-named views (coach/lesson boards, subclasses under other names).
+
+    // View-controller route: CHGameViewController (and subclasses such as
+    // coach screens) vend the board via chessBoard/currentGameView/etc.
+    SEL boardSels[] = {
+        NSSelectorFromString(@"chessBoard"),
+        NSSelectorFromString(@"currentGameView"),
+        NSSelectorFromString(@"boardHolderView"),
+        NSSelectorFromString(@"landscapeView"),
+        NSSelectorFromString(@"portraitView"),
+    };
+    for (id vc in vcs) {
+        if (gameVCCls && [vc isKindOfClass:gameVCCls]) CH44DiagGameVCs++;
+        for (int i = 0; i < 5; i++) {
+            id holder = CH44ObjectCall(vc, boardSels[i]);
+            if (![holder isKindOfClass:[UIView class]]) continue;
+            NSMutableArray *sub = [NSMutableArray array];
+            CH44CollectViews((UIView *)holder, sub);
+            for (id v in sub) {
+                NSString *nm = NSStringFromClass([v class]);
+                if ((boardCls && [v isKindOfClass:boardCls]) ||
+                    [nm localizedCaseInsensitiveContainsString:@"board"]) {
+                    if (CH44GameInResponderChain(v)) return v;
+                    if (!boardNamedNoGame) boardNamedNoGame = v;
+                }
+            }
+            if (CH44GameInResponderChain(holder)) return holder;
+        }
+    }
+
     for (id v in all) {
         UIView *view = (UIView *)v;
         if (view.hidden) continue;
         NSString *name = NSStringFromClass([v class]);
-        if ([name localizedCaseInsensitiveContainsString:@"board"] && CH44GameInResponderChain(v)) return v;
+        if ([name localizedCaseInsensitiveContainsString:@"board"]) {
+            CH44DiagBoardNamed++;
+            if (!boardNamedNoGame) boardNamedNoGame = v;
+            if (CH44GameInResponderChain(v)) return v;
+        }
     }
-    // Any visible view whose responder chain reaches a CHGame.
+    id firstChain = nil;
     for (id v in all) {
         UIView *view = (UIView *)v;
         if (view.hidden) continue;
-        if (CH44GameInResponderChain(v)) return v;
+        if (CH44GameInResponderChain(v)) {
+            CH44DiagGameChains++;
+            if (!firstChain) firstChain = v;
+        }
     }
-    return exact; // nil (no board) or exact-but-gameless (caller reports it)
+    if (firstChain) return firstChain;
+    return boardNamedNoGame ?: exact; // diag fallback: board seen but no game
 }
 
 static SFGameContext CH44ContextForBoard(id board, NSString **detailOut) {
@@ -420,7 +501,7 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
     [panel addGestureRecognizer:panelPan];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, panel.frame.size.width - 32, 24)];
-    title.text = @"Chess44 AI — offline only";
+    title.text = @"Chess44 AI v3 — offline only";
     title.font = [UIFont boldSystemFontOfSize:16];
     [panel addSubview:title];
 
@@ -577,13 +658,15 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
     if (!board) {
         if (self.controller || self.gameObj) [self teardownController];
         self.boardView = nil; self.gameObj = nil;
-        [self setStatus:@"No game board found — open a game first."];
+        [self setStatus:[NSString stringWithFormat:@"No game board found. v3 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d",
+                         CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs]];
         return;
     }
     self.boardView = board;
     id game = CH44GameInResponderChain(board);
     if (!game) {
-        [self setStatus:@"Board found, game model unavailable."];
+        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v3 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d",
+                         CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs]];
         return;
     }
 
