@@ -597,8 +597,7 @@ static UIView *CH44SheenView(CGRect frame) {
     v.userInteractionEnabled = NO;
     v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     CAGradientLayer *g = [CAGradientLayer layer];
-    g.frame = v.bounds;
-    g.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    g.frame = v.bounds; // iOS layers don't autoresize; our surfaces never resize
     g.colors = @[(__bridge id)[[UIColor whiteColor] colorWithAlphaComponent:0.22].CGColor,
                  (__bridge id)[UIColor clearColor].CGColor,
                  (__bridge id)[[UIColor blackColor] colorWithAlphaComponent:0.05].CGColor];
