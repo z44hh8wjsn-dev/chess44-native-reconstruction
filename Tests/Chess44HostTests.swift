@@ -143,6 +143,23 @@ final class Chess44HostEngineTests: XCTestCase {
         }
     }
 
+    func testEngineStartWithEmbeddedNetNilPath() async throws {
+        // The injected tweak starts the engine with a nil EvalFile path and
+        // relies on the default net embedded in libstockfish.a (INCBIN).
+        // Verify that mode works: start with nil, legal bestmove returned.
+        let client = makeClient()
+        defer { client.terminate() }
+        let startError = await withCheckedContinuation { (cont: CheckedContinuation<Error?, Never>) in
+            client.start(withEvalFilePath: nil) { error in cont.resume(returning: error) }
+        }
+        XCTAssertNil(startError)
+        let legal = Set(HostPosition.initial().legalMoves().map { $0.uci })
+        let result = await bestMove(client, fen: HostPosition.startFEN, depth: 6)
+        XCTAssertNil(result.error)
+        if let best = result.best { XCTAssertTrue(legal.contains(best), "embedded-net move \(best) not legal") }
+        else { XCTFail("no bestmove with embedded net") }
+    }
+
     func testStopSearchCancelsAndNextRequestIsClean() async throws {
         let client = makeClient()
         defer { client.terminate() }

@@ -1,0 +1,88 @@
+# Build the Chess44 AI tweak dylib (offline-only injected mod for a locally
+# decrypted, locally re-signed copy of the Chess.com 4.10.44 app).
+#
+# Builds official Stockfish sf_19 for arm64-apple-ios17.0, compiles
+# SFUCIClient + StockfishAIController + Tweak/CH44Tweak.mm into a single
+# unsigned arm64 .dylib, verifies it, and uploads it as an artifact.
+# The resulting dylib is signed by the user's own sideloading tool at
+# install time. No Chess.com binary or assets are involved in this build;
+# see Tweak/README.md (injection is a local, personal-use step).
+
+name: Build Chess44 Tweak dylib
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          sw_vers
+          xcodebuild -version
+          clang --version | head -2
+
+      - name: Build Stockfish 19 for iOS device (arm64-apple-ios17.0)
+        run: |
+          set -o pipefail
+          bash NativeStockfish/build-stockfish-ios.sh 2>&1 | tee stockfish-build.log
+          ls -lh NativeStockfish/StockfishLib/
+          lipo -info NativeStockfish/StockfishLib/libstockfish.a
+          nm -C NativeStockfish/StockfishLib/libstockfish.a 2>/dev/null | grep -m1 "Stockfish::UCIEngine::loop" | tee engine-symbol.log || true
+
+      - name: Compile Chess44Tweak.dylib (arm64, iOS 17.0)
+        run: |
+          set -o pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          echo "SDK: $SDK"
+          clang++ \
+            -target arm64-apple-ios17.0 \
+            -isysroot "$SDK" \
+            -O2 -std=c++17 -fobjc-arc \
+            -INativeStockfish/include \
+            -INativeStockfish/StockfishLib/Stockfish-sf_19/src \
+            -DUSE_POPCNT -DUSE_NEON=8 -DUSE_NEON_DOTPROD \
+            -march=armv8.2-a+dotprod \
+            -dynamiclib \
+            -install_name @rpath/Chess44Tweak.dylib \
+            -o Chess44Tweak.dylib \
+            NativeStockfish/SFUCIClient.mm \
+            NativeStockfish/StockfishAIController.mm \
+            Tweak/CH44Tweak.mm \
+            -framework Foundation -framework UIKit \
+            -LNativeStockfish/StockfishLib -lstockfish -lc++ \
+            2>&1 | tee tweak-build.log
+          ls -lh Chess44Tweak.dylib
+
+      - name: Verify dylib
+        run: |
+          set -o pipefail
+          file Chess44Tweak.dylib | tee tweak-verify.log
+          lipo -info Chess44Tweak.dylib | tee -a tweak-verify.log
+          otool -L Chess44Tweak.dylib | tee -a tweak-verify.log
+          nm -gU Chess44Tweak.dylib 2>/dev/null | grep -E "CH44|StockfishAIController|SFUCIClient" | head -20 | tee -a tweak-verify.log || true
+          test -s Chess44Tweak.dylib
+
+      - name: Upload tweak dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Chess44Tweak-dylib
+          if-no-files-found: error
+          path: Chess44Tweak.dylib
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tweak-build-logs
+          if-no-files-found: ignore
+          path: |
+            stockfish-build.log
+            engine-symbol.log
+            tweak-build.log
+            tweak-verify.log
