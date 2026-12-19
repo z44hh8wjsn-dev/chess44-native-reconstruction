@@ -35,12 +35,29 @@
 
 static id CH44ObjectCall(id target, SEL sel) {
     if (!target || !sel || ![target respondsToSelector:sel]) return nil;
-    return ((id (*)(id, SEL))objc_msgSend)(target, sel);
+    @try {
+        // Only call when the declared return type is an object. Calling an
+        // id-returning cast on a struct/primitive-returning method (e.g. a
+        // CGPoint `position` accessor) is undefined behaviour and can crash;
+        // such selectors are silently skipped instead.
+        NSMethodSignature *sig = [target methodSignatureForSelector:sel];
+        if (sig) {
+            const char *rt = sig.methodReturnType;
+            if (!rt || rt[0] != '@') return nil;
+        }
+        return ((id (*)(id, SEL))objc_msgSend)(target, sel);
+    } @catch (id e) {
+        return nil;
+    }
 }
 
 static BOOL CH44BoolCall(id target, SEL sel) {
     if (!target || !sel || ![target respondsToSelector:sel]) return NO;
-    return ((BOOL (*)(id, SEL))objc_msgSend)(target, sel);
+    @try {
+        return ((BOOL (*)(id, SEL))objc_msgSend)(target, sel);
+    } @catch (id e) {
+        return NO;
+    }
 }
 
 static BOOL CH44IsKind(id obj, Class cls) { return cls && obj && [obj isKindOfClass:cls]; }
@@ -52,6 +69,187 @@ static BOOL CH44LooksLikeUCI(NSString *s) {
     if (!(c[1] >= '1' && c[1] <= '8' && c[3] >= '1' && c[3] <= '8')) return NO;
     if (s.length == 5 && !(c[4] == 'q' || c[4] == 'r' || c[4] == 'b' || c[4] == 'n')) return NO;
     return YES;
+}
+
+// FEN shape: 8 rank fields separated by '/', then side-to-move field "w"/"b".
+static BOOL CH44LooksLikeFEN(NSString *s) {
+    if (![s isKindOfClass:[NSString class]] || s.length < 10) return NO;
+    NSArray *parts = [s componentsSeparatedByString:@" "];
+    if (parts.count < 2) return NO;
+    NSString *board = parts[0];
+    NSUInteger slashes = 0;
+    for (NSUInteger i = 0; i < board.length; i++) {
+        if ([board characterAtIndex:i] == '/') slashes++;
+    }
+    if (slashes != 7) return NO;
+    NSString *side = parts[1];
+    return [side isEqualToString:@"w"] || [side isEqualToString:@"b"];
+}
+
+// Signature-checked dynamic-call helpers for facades we do not control
+// (SwiftUI-era boards). A selector is only invoked when its declared
+// argument types match exactly what we are about to pass — this prevents
+// ever sending a char where an object pointer is expected (or vice versa).
+static NSMethodSignature *CH44Sig(id obj, SEL sel) {
+    if (!obj || !sel) return nil;
+    @try {
+        if ([obj respondsToSelector:sel]) return [obj methodSignatureForSelector:sel];
+    } @catch (id e) {}
+    return nil;
+}
+
+static BOOL CH44CallStringArg(id obj, SEL sel, NSString *s, BOOL *boolOut) {
+    NSMethodSignature *sig = CH44Sig(obj, sel);
+    if (!sig || sig.numberOfArguments != 3) return NO;
+    const char *argT = [sig argumentTypeAtIndex:2];
+    if (!argT || argT[0] != '@') return NO;
+    const char *rt = sig.methodReturnType;
+    @try {
+        if (rt && (rt[0] == 'B' || rt[0] == 'c')) {
+            BOOL r = ((BOOL (*)(id, SEL, id))objc_msgSend)(obj, sel, s);
+            if (boolOut) *boolOut = r;
+        } else {
+            ((void (*)(id, SEL, id))objc_msgSend)(obj, sel, s);
+            if (boolOut) *boolOut = YES; // void apply: position poll verifies
+        }
+        return YES;
+    } @catch (id e) { return NO; }
+}
+
+static BOOL CH44CallTwoStringArgs(id obj, SEL sel, NSString *a, NSString *b, BOOL *boolOut) {
+    NSMethodSignature *sig = CH44Sig(obj, sel);
+    if (!sig || sig.numberOfArguments != 4) return NO;
+    const char *aT = [sig argumentTypeAtIndex:2];
+    const char *bT = [sig argumentTypeAtIndex:3];
+    if (!aT || aT[0] != '@' || !bT || bT[0] != '@') return NO;
+    const char *rt = sig.methodReturnType;
+    @try {
+        if (rt && (rt[0] == 'B' || rt[0] == 'c')) {
+            BOOL r = ((BOOL (*)(id, SEL, id, id))objc_msgSend)(obj, sel, a, b);
+            if (boolOut) *boolOut = r;
+        } else {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(obj, sel, a, b);
+            if (boolOut) *boolOut = YES;
+        }
+        return YES;
+    } @catch (id e) { return NO; }
+}
+
+static BOOL CH44CallCharMove(id obj, SEL sel, char sr, char sf, char dr, char df, BOOL *boolOut) {
+    NSMethodSignature *sig = CH44Sig(obj, sel);
+    if (!sig || sig.numberOfArguments != 6) return NO;
+    for (NSUInteger i = 2; i < 6; i++) {
+        const char *t = [sig argumentTypeAtIndex:i];
+        if (!t || t[0] != 'c') return NO;
+    }
+    const char *rt = sig.methodReturnType;
+    @try {
+        if (rt && (rt[0] == 'B' || rt[0] == 'c')) {
+            BOOL r = ((BOOL (*)(id, SEL, char, char, char, char))objc_msgSend)(obj, sel, sr, sf, dr, df);
+            if (boolOut) *boolOut = r;
+        } else {
+            ((void (*)(id, SEL, char, char, char, char))objc_msgSend)(obj, sel, sr, sf, dr, df);
+            if (boolOut) *boolOut = YES;
+        }
+        return YES;
+    } @catch (id e) { return NO; }
+}
+
+static NSArray *CH44UCIApplySelectors(void) {
+    return @[@"applyMove:", @"playMove:", @"makeMove:", @"performMove:", @"submitMove:",
+             @"commitMove:", @"applyUCIMove:", @"playUCIMove:", @"moveWithUCI:", @"applyUCI:",
+             @"playUCI:", @"doMove:", @"executeMove:", @"applyMoveUCI:"];
+}
+
+static NSArray *CH44SquareApplySelectors(void) {
+    return @[@"moveFrom:to:", @"makeMoveFrom:to:", @"applyMoveFrom:to:",
+             @"moveFromSquare:toSquare:", @"makeMoveFromSquare:toSquare:"];
+}
+
+static BOOL CH44HasUCIApply(id obj) {
+    if (!obj) return NO;
+    for (NSString *n in CH44UCIApplySelectors()) {
+        NSMethodSignature *sig = CH44Sig(obj, NSSelectorFromString(n));
+        if (sig && sig.numberOfArguments == 3 && [sig argumentTypeAtIndex:2][0] == '@') return YES;
+    }
+    for (NSString *n in CH44SquareApplySelectors()) {
+        NSMethodSignature *sig = CH44Sig(obj, NSSelectorFromString(n));
+        if (sig && sig.numberOfArguments == 4 && [sig argumentTypeAtIndex:2][0] == '@') return YES;
+    }
+    return NO;
+}
+
+// Normalise a rank/file char pair from either candidate basis ('a'/'1' or
+// 0/0 — also mixed) to 0-based file/rank. The two encodings occupy disjoint
+// ranges, so each axis can be normalised independently and unambiguously.
+static BOOL CH44NormalizeSquare(char fileCh, char rankCh, int *fileOut, int *rankOut) {
+    int f = (fileCh >= 'a' && fileCh <= 'h') ? fileCh - 'a' : (fileCh >= 0 && fileCh <= 7) ? fileCh : -1;
+    int r = (rankCh >= '1' && rankCh <= '8') ? rankCh - '1' : (rankCh >= 0 && rankCh <= 7) ? rankCh : -1;
+    if (f < 0 || r < 0) return NO;
+    *fileOut = f;
+    *rankOut = r;
+    return YES;
+}
+
+// Ask an arbitrary object for its position FEN under every spelling the
+// app's boards/models are known to use; validate the result's shape.
+static NSString *CH44FENFromObject(id obj) {
+    if (!obj) return nil;
+    @try {
+        SEL flipped = NSSelectorFromString(@"fenForCurrentPosition:flipped:");
+        if ([obj respondsToSelector:flipped]) {
+            id fen = ((id (*)(id, SEL, BOOL, BOOL))objc_msgSend)(obj, flipped, NO, NO);
+            if ([fen isKindOfClass:[NSString class]] && CH44LooksLikeFEN((NSString *)fen)) return (NSString *)fen;
+        }
+        NSArray *names = @[@"fen", @"currentFEN", @"fenString", @"positionFEN", @"currentPositionFEN",
+                           @"currentFen", @"fenPosition", @"positionString"];
+        for (NSString *n in names) {
+            SEL sel = NSSelectorFromString(n);
+            NSMethodSignature *sig = CH44Sig(obj, sel);
+            if (!sig || sig.numberOfArguments != 2) continue;
+            id fen = CH44ObjectCall(obj, sel);
+            if ([fen isKindOfClass:[NSString class]] && CH44LooksLikeFEN((NSString *)fen)) return (NSString *)fen;
+        }
+    } @catch (id e) {}
+    return nil;
+}
+
+// Extract a validated all-UCI legal-move list from an arbitrary game-shaped
+// object, under every accessor/element spelling in use. Returns nil unless
+// EVERY element is a UCI-shaped string (fail closed, as before).
+static NSArray<NSString *> *CH44LegalMovesFromObject(id obj) {
+    if (!obj) return nil;
+    @try {
+        NSArray *names = @[@"allLegalMoves", @"legalMoves", @"validMoves", @"possibleMoves",
+                           @"allowedMoves", @"legalUCIMoves", @"uciMoves", @"movesLAN", @"allMovesLAN"];
+        NSArray *props = @[@"lanMove", @"uci", @"uciString", @"uciMove", @"moveString", @"lan", @"stringValue"];
+        for (NSString *n in names) {
+            id v = CH44ObjectCall(obj, NSSelectorFromString(n));
+            if (![v isKindOfClass:[NSArray class]] || [(NSArray *)v count] == 0) continue;
+            NSMutableArray *out = [NSMutableArray array];
+            BOOL ok = YES;
+            for (id el in (NSArray *)v) {
+                NSString *uci = nil;
+                if ([el isKindOfClass:[NSString class]]) {
+                    uci = (NSString *)el;
+                } else if ([el isKindOfClass:[NSDictionary class]]) {
+                    for (NSString *k in @[@"uci", @"lan", @"move", @"lanMove"]) {
+                        id val = ((NSDictionary *)el)[k];
+                        if ([val isKindOfClass:[NSString class]]) { uci = (NSString *)val; break; }
+                    }
+                } else {
+                    for (NSString *p in props) {
+                        id val = CH44ObjectCall(el, NSSelectorFromString(p));
+                        if ([val isKindOfClass:[NSString class]]) { uci = (NSString *)val; break; }
+                    }
+                }
+                if (!CH44LooksLikeUCI(uci)) { ok = NO; break; }
+                [out addObject:uci];
+            }
+            if (ok) return [out copy];
+        }
+    } @catch (id e) {}
+    return nil;
 }
 
 // ---------------------------------------------------------------------------
@@ -73,17 +271,36 @@ static BOOL CH44LooksLikeUCI(NSString *s) {
 }
 
 - (NSString *)sf_fenForCurrentPosition {
-    id g = _game;
-    SEL sel = NSSelectorFromString(@"fenForCurrentPosition:flipped:");
-    if (!g || ![g respondsToSelector:sel]) return nil;
-    // Recovered signature: - (id) fenForCurrentPosition:(BOOL):(BOOL)
-    id fen = ((id (*)(id, SEL, BOOL, BOOL))objc_msgSend)(g, sel, NO, NO);
-    return [fen isKindOfClass:[NSString class]] ? (NSString *)fen : nil;
+    return CH44FENFromObject(_game);
 }
 
-- (BOOL)sf_whiteToMove { return CH44BoolCall(_game, NSSelectorFromString(@"whiteToMove")); }
-- (BOOL)sf_blackToMove { return CH44BoolCall(_game, NSSelectorFromString(@"blackToMove")); }
-- (BOOL)sf_hasLegalMoves { return CH44BoolCall(_game, NSSelectorFromString(@"hasLegalMoves")); }
+- (BOOL)sf_whiteToMove {
+    if ([_game respondsToSelector:NSSelectorFromString(@"whiteToMove")]) {
+        return CH44BoolCall(_game, NSSelectorFromString(@"whiteToMove"));
+    }
+    NSArray *p = [CH44FENFromObject(_game) componentsSeparatedByString:@" "];
+    return p.count > 1 && [p[1] isEqualToString:@"w"];
+}
+
+- (BOOL)sf_blackToMove {
+    if ([_game respondsToSelector:NSSelectorFromString(@"blackToMove")]) {
+        return CH44BoolCall(_game, NSSelectorFromString(@"blackToMove"));
+    }
+    NSArray *p = [CH44FENFromObject(_game) componentsSeparatedByString:@" "];
+    return p.count > 1 && [p[1] isEqualToString:@"b"];
+}
+
+- (BOOL)sf_hasLegalMoves {
+    if ([_game respondsToSelector:NSSelectorFromString(@"hasLegalMoves")]) {
+        return CH44BoolCall(_game, NSSelectorFromString(@"hasLegalMoves"));
+    }
+    NSArray *legal = CH44LegalMovesFromObject(_game);
+    if (legal) return legal.count > 0;
+    // No authoritative accessor: a readable FEN means assume moves exist;
+    // the engine itself answers "no moves" on a terminal FEN and the
+    // controller then rejects harmlessly.
+    return CH44FENFromObject(_game) != nil;
+}
 
 - (BOOL)sf_isGameOver {
     // CHGame -result enum values are not recoverable from metadata; the glue
@@ -92,34 +309,41 @@ static BOOL CH44LooksLikeUCI(NSString *s) {
 }
 
 - (NSArray<NSString *> *)sf_allLegalMovesLAN {
-    id g = _game;
-    if (!g) return nil;
-    id moves = CH44ObjectCall(g, NSSelectorFromString(@"allLegalMoves"));
-    if (![moves isKindOfClass:[NSArray class]] || [(NSArray *)moves count] == 0) return nil;
-    NSMutableArray<NSString *> *out = [NSMutableArray array];
-    SEL lanSel = NSSelectorFromString(@"lanMove");
-    for (id el in (NSArray *)moves) {
-        NSString *uci = nil;
-        if ([el isKindOfClass:[NSString class]]) {
-            uci = (NSString *)el;
-        } else if ([el respondsToSelector:lanSel]) {
-            id lan = CH44ObjectCall(el, lanSel);
-            if ([lan isKindOfClass:[NSString class]]) uci = (NSString *)lan;
-        }
-        // Only return the list if EVERY element is a UCI-shaped string;
-        // otherwise nil lets the controller fall back to its char-API probe.
-        if (!CH44LooksLikeUCI(uci)) return nil;
-        [out addObject:uci];
-    }
-    return [out copy];
+    return CH44LegalMovesFromObject(_game);
 }
 
 - (BOOL)sf_isValidMoveFromRank:(char)sourceRank file:(char)sourceFile
                       destRank:(char)destRank   file:(char)destFile {
     id g = _game;
-    SEL sel = NSSelectorFromString(@"isValidMoveFromSourceRank:SourceFile:DestRank:DestFile:");
-    if (!g || ![g respondsToSelector:sel]) return NO;
-    return ((BOOL (*)(id, SEL, char, char, char, char))objc_msgSend)(g, sel, sourceRank, sourceFile, destRank, destFile);
+    if (!g) return NO;
+    // 1) Native char validator (CHGame and kin), signature-verified.
+    NSArray *validatorNames = @[@"isValidMoveFromSourceRank:SourceFile:DestRank:DestFile:",
+                                @"isLegalMoveFromSourceRank:SourceFile:DestRank:DestFile:",
+                                @"isValidMoveFromRank:file:destRank:file:"];
+    for (NSString *n in validatorNames) {
+        BOOL out = NO;
+        if (CH44CallCharMove(g, NSSelectorFromString(n), sourceRank, sourceFile, destRank, destFile, &out)) {
+            return out;
+        }
+    }
+    // 2) Legal-UCI list membership (normalising either char basis).
+    int sf, sr, df, dr;
+    if (CH44NormalizeSquare(sourceFile, sourceRank, &sf, &sr) &&
+        CH44NormalizeSquare(destFile, destRank, &df, &dr)) {
+        NSString *uci = [NSString stringWithFormat:@"%c%c%c%c", 'a' + sf, '1' + sr, 'a' + df, '1' + dr];
+        NSArray *legal = CH44LegalMovesFromObject(g);
+        if (legal) {
+            for (NSString *m in legal) {
+                if ([m hasPrefix:uci]) return YES;
+            }
+            return NO;
+        }
+    }
+    // 3) UCI-apply facade with no validator/list: the engine move was
+    // already generated from this object's own FEN, so it is legal by
+    // construction; let the controller's basis probe succeed and the
+    // apply step re-normalise the chars back to the same UCI string.
+    return CH44HasUCIApply(g);
 }
 
 - (BOOL)sf_applyMoveFromRank:(char)sourceRank file:(char)sourceFile
@@ -142,6 +366,34 @@ static BOOL CH44LooksLikeUCI(NSString *s) {
         return ((BOOL (*)(id, SEL, char, char, char, char, char, BOOL))objc_msgSend)(
             g, makeSel, sourceRank, sourceFile, destRank, destFile, promotedPiece, YES);
     }
+    // Swift-era facades: apply by UCI string (chars re-normalised to the
+    // squares they denote under whichever basis the probe settled on).
+    int sf, sr, df, dr;
+    if (CH44NormalizeSquare(sourceFile, sourceRank, &sf, &sr) &&
+        CH44NormalizeSquare(destFile, destRank, &df, &dr)) {
+        NSString *uci = [NSString stringWithFormat:@"%c%c%c%c%@", 'a' + sf, '1' + sr, 'a' + df, '1' + dr,
+                                                  promotedPiece ? [NSString stringWithFormat:@"%c", promotedPiece] : @""];
+        for (NSString *n in CH44UCIApplySelectors()) {
+            BOOL out = NO;
+            if (CH44CallStringArg(g, NSSelectorFromString(n), uci, &out)) return out;
+        }
+        NSString *fromSq = [NSString stringWithFormat:@"%c%c", 'a' + sf, '1' + sr];
+        NSString *toSq = [NSString stringWithFormat:@"%c%c", 'a' + df, '1' + dr];
+        for (NSString *n in CH44SquareApplySelectors()) {
+            BOOL out = NO;
+            if (CH44CallTwoStringArgs(g, NSSelectorFromString(n), fromSq, toSq, &out)) return out;
+        }
+    }
+    // Char-coordinate apply variants (signature-verified char args only).
+    NSArray *charApplyNames = @[@"applyMoveFromRank:file:destRank:file:",
+                                @"makeMoveFromRank:file:destRank:file:",
+                                @"playMoveFromRank:file:destRank:file:"];
+    for (NSString *n in charApplyNames) {
+        BOOL out = NO;
+        if (CH44CallCharMove(g, NSSelectorFromString(n), sourceRank, sourceFile, destRank, destFile, &out)) {
+            return out;
+        }
+    }
     return NO;
 }
 
@@ -159,27 +411,30 @@ static id CH44GameFromObject(id obj) {
     if (!obj) return nil;
     Class gameCls = NSClassFromString(@"CHGame");
     if (gameCls && [obj isKindOfClass:gameCls]) return obj;
-    SEL fenSel = NSSelectorFromString(@"fenForCurrentPosition:flipped:");
-    SEL sels[] = {
-        NSSelectorFromString(@"chessGame"),
-        NSSelectorFromString(@"game"),
-        NSSelectorFromString(@"currentGame"),
-        NSSelectorFromString(@"gameModel"),
-        NSSelectorFromString(@"chessModel"),
-        NSSelectorFromString(@"model"),
-        NSSelectorFromString(@"delegate"),
-        NSSelectorFromString(@"dataSource"),
-    };
-    for (int i = 0; i < 8; i++) {
-        id v = CH44ObjectCall(obj, sels[i]);
+    // ObjC accessors reach the CHGame/ObjC-era boards; the expanded list
+    // also reaches Swift view-models (viewModel/model/state wrappers).
+    // Every candidate is validated (CHGame class or a real FEN) before
+    // being trusted, so a same-named but unrelated accessor is harmless.
+    NSArray *accessors = @[@"chessGame", @"game", @"currentGame", @"gameModel", @"chessModel",
+                           @"model", @"viewModel", @"boardModel", @"gameState", @"state",
+                           @"chessBoard", @"board", @"boardView", @"controller",
+                           @"delegate", @"dataSource"];
+    for (NSString *name in accessors) {
+        id v = CH44ObjectCall(obj, NSSelectorFromString(name));
         if (!v) continue;
-        if (gameCls && [v isKindOfClass:gameCls]) return v;
-        if ([v respondsToSelector:fenSel]) return v; // CHGame-shaped fallback
+        @try {
+            if (gameCls && [v isKindOfClass:gameCls]) return v;
+            if (CH44FENFromObject(v)) return v;
+        } @catch (id e) { continue; }
     }
-    // Game-shaped facade: the board view itself forwards FEN + legal moves
-    // (CHBoardView does; coach boards likely follow the same pattern).
-    if ([obj isKindOfClass:[UIView class]] && [obj respondsToSelector:fenSel] &&
-        [obj respondsToSelector:NSSelectorFromString(@"allLegalMoves")]) return obj;
+    // Game-shaped facade: the object itself serves a FEN and either a
+    // legal-move list or a UCI apply entry point (CHBoardView, Swift
+    // board view-models and board containers all fit this shape).
+    if (CH44FENFromObject(obj) &&
+        (CH44LegalMovesFromObject(obj) != nil || CH44HasUCIApply(obj) ||
+         [obj respondsToSelector:NSSelectorFromString(@"allLegalMoves")])) {
+        return obj;
+    }
     return nil;
 }
 
@@ -201,9 +456,15 @@ static id CH44GameFromIvars(id obj) {
         for (unsigned int i = 0; i < count; i++) {
             Ivar iv = ivars[i];
             const char *type = ivar_getTypeEncoding(iv);
-            BOOL typeMatch = type && strstr(type, "CHGame") != NULL;
+            BOOL typeMatch = type && strstr(type, "Game") != NULL;
             const char *name = ivar_getName(iv);
-            BOOL nameMatch = name && [[NSString stringWithUTF8String:name] localizedCaseInsensitiveContainsString:@"game"];
+            BOOL nameMatch = NO;
+            if (name) {
+                NSString *low = [[NSString stringWithUTF8String:name] lowercaseString];
+                for (NSString *kw in @[@"game", @"model", @"viewmodel", @"board", @"position", @"state"]) {
+                    if ([low containsString:kw]) { nameMatch = YES; break; }
+                }
+            }
             if (!typeMatch && !nameMatch) continue;
             // object_getIvar is only valid for object-typed ivars; primitive
             // ivars (e.g. BOOL _gameOver, int _gameMode) would return a
@@ -213,7 +474,7 @@ static id CH44GameFromIvars(id obj) {
             if (!val) continue;
             @try {
                 if (gameCls && [val isKindOfClass:gameCls]) return val;
-                if ([val respondsToSelector:fenSel]) return val;
+                if (CH44FENFromObject(val)) return val;
             } @catch (id e) { continue; }
         }
         free(ivars);
@@ -222,15 +483,152 @@ static id CH44GameFromIvars(id obj) {
     return nil;
 }
 
+// --- Depth-2 resolution (SwiftUI era) ------------------------------------
+// The bot/coach boards are SwiftUI screens hosted in UIKit hosting
+// controllers whose *viewModel* ivar holds the game state one object hop
+// deeper (device diag: PlayBot.PlayBotScreenHostingController ivars begin
+// with `viewModel`). CH44ResolveGameDepth2 walks: the object itself ->
+// its accessors -> its object ivars -> each of those objects' accessors,
+// ivars and FEN facade — every step validated (CHGame class or a real
+// FEN string) and every ivar read type-guarded, so it cannot crash the
+// way the unguarded v4 scan did. Scanned objects are memoised per pass.
+static NSMutableSet *CH44DeepScanned = nil;
+static NSString *CH44DiagGameVia = nil;
+
+static NSArray *CH44ObjectIvarValues(id obj, int maxLevels, NSUInteger cap) {
+    NSMutableArray *out = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    Class cls = [obj class];
+    int lvl = 0;
+    while (cls && cls != [NSObject class] && lvl < maxLevels && out.count < cap) {
+        unsigned int count = 0;
+        Ivar *ivs = class_copyIvarList(cls, &count);
+        for (unsigned int i = 0; i < count && out.count < cap; i++) {
+            const char *type = ivar_getTypeEncoding(ivs[i]);
+            if (!type || type[0] != '@') continue; // object_getIvar: @-typed only
+            @try {
+                id v = object_getIvar(obj, ivs[i]);
+                if (v && ![seen containsObject:v]) {
+                    [seen addObject:v];
+                    [out addObject:v];
+                }
+            } @catch (id e) { continue; }
+        }
+        free(ivs);
+        cls = class_getSuperclass(cls);
+        lvl++;
+    }
+    return out;
+}
+
+// The hosting controller's Swift view-model: ivar named *viewmodel*
+// (preferred) or *model*, object-typed only; accessor as last resort.
+static id CH44FindViewModel(id vc) {
+    if (!vc) return nil;
+    NSMutableArray *candidates = [NSMutableArray array]; // @{name, val}
+    Class cls = [vc class];
+    int lvl = 0;
+    while (cls && cls != [NSObject class] && lvl < 3 && candidates.count < 32) {
+        unsigned int count = 0;
+        Ivar *ivs = class_copyIvarList(cls, &count);
+        for (unsigned int i = 0; i < count && candidates.count < 32; i++) {
+            const char *type = ivar_getTypeEncoding(ivs[i]);
+            if (!type || type[0] != '@') continue;
+            const char *nm = ivar_getName(ivs[i]);
+            @try {
+                id v = object_getIvar(vc, ivs[i]);
+                if (v && nm) [candidates addObject:@{@"name": [[NSString stringWithUTF8String:nm] lowercaseString], @"val": v}];
+            } @catch (id e) { continue; }
+        }
+        free(ivs);
+        cls = class_getSuperclass(cls);
+        lvl++;
+    }
+    for (NSDictionary *c in candidates) {
+        if ([c[@"name"] containsString:@"viewmodel"]) return c[@"val"];
+    }
+    for (NSDictionary *c in candidates) {
+        if ([c[@"name"] containsString:@"model"]) return c[@"val"];
+    }
+    return CH44ObjectCall(vc, NSSelectorFromString(@"viewModel"));
+}
+
+// Objects whose ivars cannot plausibly lead anywhere new (value types,
+// collections, views/layers): still FEN-checked by the caller, just not
+// deep-scanned themselves.
+static BOOL CH44IsLeafOnly(id v) {
+    if (!v) return YES;
+    if ([v isKindOfClass:[NSString class]] || [v isKindOfClass:[NSNumber class]] ||
+        [v isKindOfClass:[NSArray class]] || [v isKindOfClass:[NSDictionary class]] ||
+        [v isKindOfClass:[NSSet class]] || [v isKindOfClass:[NSData class]]) return YES;
+    if ([v isKindOfClass:[UIView class]] || [v isKindOfClass:[CALayer class]]) return YES;
+    return NO;
+}
+
+static id CH44ResolveGameDepth2(id obj) {
+    if (!obj) return nil;
+    if (!CH44DeepScanned) CH44DeepScanned = [NSMutableSet set];
+    if ([CH44DeepScanned containsObject:obj]) return nil;
+    [CH44DeepScanned addObject:obj];
+    id g = CH44GameFromObject(obj);
+    if (g) { CH44DiagGameVia = @"direct"; return g; }
+    g = CH44GameFromIvars(obj);
+    if (g) { CH44DiagGameVia = @"ivars"; return g; }
+    // Accessor results, one hop deeper (accessor -> ivars/FEN).
+    NSArray *accNames = @[@"viewModel", @"model", @"gameModel", @"boardModel", @"state",
+                          @"gameState", @"controller", @"chessBoard", @"board"];
+    for (NSString *name in accNames) {
+        id v = CH44ObjectCall(obj, NSSelectorFromString(name));
+        if (!v || [CH44DeepScanned containsObject:v]) continue;
+        [CH44DeepScanned addObject:v];
+        g = CH44GameFromObject(v);
+        if (g) { CH44DiagGameVia = @"accessor"; return g; }
+        if (!CH44IsLeafOnly(v)) {
+            g = CH44GameFromIvars(v);
+            if (g) { CH44DiagGameVia = @"accessor-ivars"; return g; }
+        }
+    }
+    // Ivar values, then their ivars/accessors/FEN facade.
+    for (id val in CH44ObjectIvarValues(obj, 2, 48)) {
+        if ([CH44DeepScanned containsObject:val]) continue;
+        [CH44DeepScanned addObject:val];
+        g = CH44GameFromObject(val);
+        if (g) { CH44DiagGameVia = @"ivar"; return g; }
+        if (CH44IsLeafOnly(val)) continue;
+        g = CH44GameFromIvars(val);
+        if (g) { CH44DiagGameVia = @"ivar-deep"; return g; }
+        for (id leaf in CH44ObjectIvarValues(val, 1, 16)) {
+            if (leaf == val || [CH44DeepScanned containsObject:leaf]) continue;
+            [CH44DeepScanned addObject:leaf];
+            g = CH44GameFromObject(leaf);
+            if (g) { CH44DiagGameVia = @"ivar-leaf"; return g; }
+        }
+    }
+    return nil;
+}
+
 static id CH44GameInResponderChain(id start) {
     id r = start;
+    BOOL first = YES;
     while (r) {
         id g = CH44GameFromObject(r);
         if (g) return g;
-        if (r == start || [r isKindOfClass:[UIViewController class]]) {
+        NSString *clsName = NSStringFromClass([r class]);
+        NSString *low = [clsName lowercaseString];
+        BOOL isVC = [r isKindOfClass:[UIViewController class]];
+        BOOL hosting = [low containsString:@"hosting"];
+        BOOL part = [low containsString:@"square"] || [low containsString:@"piece"] ||
+                    [low containsString:@"destination"] || [low containsString:@"overlay"] ||
+                    [low containsString:@"coordinates"] || [low containsString:@"drag"];
+        BOOL boardy = [low containsString:@"board"] && !part;
+        if (isVC || hosting || boardy) {
+            g = CH44ResolveGameDepth2(r);
+            if (g) return g;
+        } else if (first || isVC) {
             g = CH44GameFromIvars(r);
             if (g) return g;
         }
+        first = NO;
         r = [r nextResponder];
     }
     return nil;
@@ -334,19 +732,47 @@ static NSString *CH44BuildExtraDiag(NSArray *all, NSArray *vcs) {
         free(ivs);
     }
 
+    // The Swift view-model behind the hosting controller: its class, its
+    // ivars (exact class first), and — if resolution already succeeded —
+    // how it was reached. This is the linkage v7 bridges.
+    id vmObj = hostVC ? CH44FindViewModel(hostVC) : nil;
+    if (vmObj) {
+        [parts addObject:[NSString stringWithFormat:@"vm:%@", NSStringFromClass([vmObj class])]];
+        unsigned int cnt = 0;
+        Ivar *ivs = class_copyIvarList([vmObj class], &cnt);
+        int shown = 0;
+        for (unsigned int i = 0; i < cnt && shown < 16; i++) {
+            const char *nm = ivar_getName(ivs[i]);
+            const char *ty = ivar_getTypeEncoding(ivs[i]);
+            NSString *entry = [NSString stringWithFormat:@"%s:%s", nm ? nm : "?", ty ? ty : "?"];
+            if (entry.length > 44) entry = [entry substringToIndex:44];
+            [parts addObject:entry];
+            shown++;
+        }
+        free(ivs);
+    }
+    if (CH44DiagGameVia) {
+        [parts addObject:[NSString stringWithFormat:@"via:%@", CH44DiagGameVia]];
+    }
+
     NSMutableArray *classes = [NSMutableArray array];
+    if (vmObj) [classes addObject:[vmObj class]];
     if (hostVC) [classes addObject:[hostVC class]];
     if (container) [classes addObject:[container class]];
-    NSArray *keywords = @[@"game", @"fen", @"move", @"position", @"board", @"play", @"square", @"piece"];
+    NSArray *keywords = @[@"game", @"fen", @"uci", @"lan", @"legal", @"move", @"apply", @"play",
+                          @"perform", @"position", @"board", @"square", @"select", @"piece", @"state"];
     NSMutableArray *methods = [NSMutableArray array];
     NSMutableSet *seen = [NSMutableSet set];
-    for (Class c in classes) {
-        Class cur = c;
-        int levels = (hostVC && c == [hostVC class]) ? 3 : 2;
-        for (int L = 0; L < levels && cur && cur != [NSObject class]; L++) {
+    // Exact-class methods of EVERY class first (superclass noise such as
+    // didMoveToParentViewController: used to fill the cap before the board
+    // holder was even reached); superclass levels only afterwards.
+    for (int phase = 0; phase < 2; phase++) {
+        for (Class c in classes) {
+            Class cur = (phase == 0) ? c : class_getSuperclass(c);
+            if (!cur || cur == [NSObject class]) continue;
             unsigned int mc = 0;
             Method *ms = class_copyMethodList(cur, &mc);
-            for (unsigned int i = 0; i < mc && (int)methods.count < 14; i++) {
+            for (unsigned int i = 0; i < mc && (int)methods.count < 22; i++) {
                 NSString *mn = NSStringFromSelector(method_getName(ms[i]));
                 NSString *low = [mn lowercaseString];
                 BOOL hit = NO;
@@ -357,7 +783,6 @@ static NSString *CH44BuildExtraDiag(NSArray *all, NSArray *vcs) {
                 }
             }
             free(ms);
-            cur = class_getSuperclass(cur);
         }
     }
     if (methods.count) {
@@ -379,6 +804,9 @@ static id CH44FindBoardView(void) {
     CH44DiagExtra = nil;
     if (!CH44IvarScanned) CH44IvarScanned = [NSMutableSet set];
     [CH44IvarScanned removeAllObjects];
+    if (!CH44DeepScanned) CH44DeepScanned = [NSMutableSet set];
+    [CH44DeepScanned removeAllObjects];
+    CH44DiagGameVia = nil;
 
     // All windows: app list + every scene's windows + delegate window.
     // (LiveContainer multitask hosting may not surface guest windows in
@@ -468,6 +896,18 @@ static id CH44FindBoardView(void) {
         }
     }
 
+    // SwiftUI-era route: a hosting controller's view-model (or a bot/coach
+    // VC generally) may hold the game two hops from the VC itself, with no
+    // board view in the responder chain vending it. Resolve per-VC and
+    // report the VC's root view as the board surface.
+    for (id vc in vcs) {
+        if (CH44ResolveGameDepth2(vc)) {
+            CH44DiagGameChains++;
+            UIView *rootView = [vc isKindOfClass:[UIViewController class]] ? ((UIViewController *)vc).view : nil;
+            return rootView ?: boardNamedNoGame ?: vc;
+        }
+    }
+
     for (id v in all) {
         UIView *view = (UIView *)v;
         if (view.hidden) continue;
@@ -533,6 +973,10 @@ static SFGameContext CH44ContextForBoard(id board, NSString **detailOut) {
         // Coach/lesson screens (e.g. play vs Zach) are offline content
         // games; pass 1 above has already excluded any live context.
         NSString *clsName = NSStringFromClass([r class]);
+        if ([clsName localizedCaseInsensitiveContainsString:@"playbot"]) {
+            if (detailOut) *detailOut = @"Bot game (offline).";
+            return SFGameContextVsComputerOffline;
+        }
         if ([clsName localizedCaseInsensitiveContainsString:@"coach"] ||
             [clsName localizedCaseInsensitiveContainsString:@"lesson"]) {
             if (detailOut) *detailOut = @"Coach/lesson game (offline).";
@@ -836,7 +1280,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     // Panel: liquid-glass card — thin-material blur, grey wash, diagonal
     // sheen, hairline border; shadow lives on the outer view, content is
     // clipped by an inner container.
-    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(12, 90, bounds.size.width - 24, 400)];
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(12, 90, bounds.size.width - 24, 452)];
     panel.backgroundColor = [UIColor clearColor];
     CH44StyleGlassShadow(panel);
     panel.hidden = YES;
@@ -867,7 +1311,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
 
     CGFloat pw = panel.frame.size.width;
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, pw - 40, 24)];
-    title.text = @"Chess44 AI v6";
+    title.text = @"Chess44 AI v7";
     title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     title.textColor = [UIColor labelColor];
     [clip addSubview:title];
@@ -921,7 +1365,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
 
     CH44Divider(clip, 280, pw);
 
-    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 290, pw - 40, 100)];
+    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 290, pw - 40, 152)];
     self.statusLabel.font = [UIFont systemFontOfSize:12];
     self.statusLabel.textColor = [UIColor secondaryLabelColor];
     self.statusLabel.numberOfLines = 0;
@@ -1101,7 +1545,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     if (!board) {
         if (self.controller || self.gameObj) [self teardownController];
         self.boardView = nil; self.gameObj = nil;
-        [self setStatus:[NSString stringWithFormat:@"No game board found. v6 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"No game board found. v7 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
@@ -1109,7 +1553,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     self.boardView = board;
     id game = CH44GameInResponderChain(board);
     if (!game) {
-        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v6 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v7 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
