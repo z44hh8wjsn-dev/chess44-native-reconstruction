@@ -104,3 +104,37 @@ a move played while the engine is searched is never overwritten by the stale eng
   signing to install on a physical device. Simulator launch/gameplay is verified via the
   hosted tests above; physical-device install, UI soak, and memory profiling are not run.
 - Stockfish is GPLv3 — see `STOCKFISH-NATIVE.md` before distributing the binary.
+
+---
+
+# Chess44 AI tweak dylib — VERIFIED BUILD on GitHub Actions macOS runner (2026-12-18)
+
+- Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50432677289
+  (attempt 1, head commit `62b7077`; artifact `Chess44Tweak-dylib`, 75.2 MB)
+- Built: `Tweak/CH44Tweak.mm` + `SFUCIClient`/`StockfishAIController` +
+  Stockfish `sf_19` (`arm64-apple-ios17.0`, Xcode 26.6 / iPhoneOS 26.5 SDK) into a single
+  unsigned arm64 Mach-O dylib (`file`: "Mach-O 64-bit dynamically linked shared library arm64",
+  install name `@rpath/Chess44Tweak.dylib`). Workflow: `.github/workflows/build-tweak.yml`.
+- Purpose: injected into a **locally decrypted, locally re-signed copy of the original
+  Chess.com 4.10.44 IPA** (`Payload/Chess.app/Chess`) via `Tweak/inject.sh` (adds the dylib
+  load command with `optool`). The tweak dylib contains no Chess.com code/assets, and no
+  modified Chess.com IPA is produced or distributed by this repo — injection is a local,
+  personal-use step on the user's own copy.
+- Behavior: floating AI menu button inside Chess.com; bridges live
+  `CHGame`/`CHBoardView` objects (dynamic selector calls from recovered metadata) to
+  `StockfishAIController`; polls model FEN and notifies on change; clears allow-user flags
+  for AI colors. Engine starts with a nil EvalFile path (default net embedded in
+  `libstockfish.a` via INCBIN) — verified by the new host-app test
+  `testEngineStartWithEmbeddedNetNilPath` (14/14 tests pass in run 50432459104).
+- Offline-only guard (unchanged, by design): context is detected per game from the board's
+  responder chain before any controller is created. Conformance to
+  `CHLiveChessClientDelegate` or live/daily/legacy controller classes → online → refused;
+  unknown context → refused. Only Analysis / Pass & Play / vs. Computer contexts activate.
+  Online live/daily and network-backed Coach sessions are therefore excluded: automated
+  moves in any network-attributed session would misrepresent the account holder's play.
+- Not verified: runtime behavior inside the real Chess.com app on a device (no device with
+  the app is available in CI). CI verifies arm64 compile/link of the tweak and the full
+  engine/controller test suite in the simulator host app. Selector or char-basis mismatches
+  inside the real app fail closed (move dropped, reason shown in the menu status line).
+- One compile fix during bring-up: `typeof(self)` is unavailable in ObjC++ under
+  `-std=c++17` here → explicit `CH44Manager *` locals.
