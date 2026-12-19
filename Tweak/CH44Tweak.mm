@@ -469,11 +469,11 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
         self.adapter = [[CH44GameAdapter alloc] initWithGame:game];
         self.controller = [[StockfishAIController alloc] initWithGameModel:self.adapter context:self.context];
         [self applySettingsToController];
-        __weak typeof(self) weakSelf = self;
+        __weak CH44Manager *weakSelf = self;
         // nil eval path: Stockfish uses the default net embedded in
         // libstockfish.a (INCBIN in Stockfish's network.cpp).
         [self.controller startEngineWithEvalFilePath:nil completion:^(NSError *error) {
-            typeof(self) s = weakSelf;
+            CH44Manager *s = weakSelf;
             if (!s) return;
             s.engineStarted = (error == nil);
             if (error) {
