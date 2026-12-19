@@ -286,3 +286,33 @@ a move played while the engine is searched is never overwritten by the stale eng
   appended to the status line. Panel height 340→400, status label taller. Title v6.
 - Next screenshot names the Swift linkage (ivar/method/holder), enabling a targeted
   v7 bridge instead of blind discovery.
+
+---
+
+# Tweak menu redesign: liquid glass + morph animations — VERIFIED BUILD (2026-12-19)
+
+- Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50495885253
+  (attempt 1, head commit `8471dbc` incl. link fix; artifact `Chess44Tweak-dylib`
+  id 17312454160, 75.4 MB).
+- Redesign (`Tweak/CH44Tweak.mm`): Apple-grey liquid-glass menu —
+  panel is a `systemUltraThinMaterial` blur card with grey wash, diagonal sheen
+  gradient, 0.5pt white hairline border, 28pt corner radius and soft shadow on a
+  clipped inner container; grouped rows with hairline separators, semibold grey
+  section captions, system switch. Floating button is a thin-material glass
+  circle with green wash + sheen. Custom `CH44GlassSegmentedControl` replaces
+  `UISegmentedControl`: capsule track, white pill slides between segments with a
+  spring (`setSelectedIndex:animated:`).
+- Morph animations: tapping the button springs the panel out of the button
+  (scale 0.82→1 + fade, 0.55s spring damping 0.82) settling at its rest/dragged
+  center while the button shrinks/fades to 45% (still tappable to close);
+  closing shrinks back into the button (0.32s ease-in). Button press springs
+  (0.88 scale on touch-down, spring release on up/drag-end). Panel rest center
+  is remembered across drags (`panelRestCenter`).
+- Also fixed from the v6 screenshot: diag host selection is now PlayBot-first
+  (v6 picked `Chess.HomeScreenHostingController` via the generic "hosting"
+  match), and the board holder is the highest board-named ancestor instead of
+  the window's direct subview (`UITransitionView`).
+- Build fixes en route: `CALayer.autoresizingMask` is unavailable on iOS
+  (gradient frame is static; surfaces never resize), and the link line now
+  adds `-framework CoreGraphics -framework QuartzCore` (CGAffineTransform/
+  CGPointZero/CAGradientLayer undefined symbols).
