@@ -149,27 +149,79 @@ static BOOL CH44LooksLikeUCI(NSString *s) {
 // Board discovery + context detection (fail-closed).
 // ---------------------------------------------------------------------------
 
-static id CH44FindViewOfClass(UIView *root, Class cls) {
-    if (!root) return nil;
-    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:root];
-    while (stack.count > 0) {
-        UIView *v = stack.lastObject;
-        [stack removeLastObject];
-        if ([v isKindOfClass:cls]) return v;
-        for (UIView *sub in v.subviews) [stack addObject:sub];
+// Game resolution: a CHGame may be reachable from the board view itself
+// (chessGame/game/... accessors) or anywhere up its responder chain.
+// Coaches/lessons and LiveContainer hosting change which view class is
+// on screen, so discovery does not rely on CHBoardView alone.
+static id CH44GameFromObject(id obj) {
+    if (!obj) return nil;
+    Class gameCls = NSClassFromString(@"CHGame");
+    if (gameCls && [obj isKindOfClass:gameCls]) return obj;
+    SEL fenSel = NSSelectorFromString(@"fenForCurrentPosition:flipped:");
+    SEL sels[] = {
+        NSSelectorFromString(@"chessGame"),
+        NSSelectorFromString(@"game"),
+        NSSelectorFromString(@"gameModel"),
+        NSSelectorFromString(@"chessModel"),
+        NSSelectorFromString(@"model"),
+    };
+    for (int i = 0; i < 5; i++) {
+        id v = CH44ObjectCall(obj, sels[i]);
+        if (!v) continue;
+        if (gameCls && [v isKindOfClass:gameCls]) return v;
+        if ([v respondsToSelector:fenSel]) return v; // CHGame-shaped fallback
     }
     return nil;
 }
 
-static id CH44FindBoardView(void) {
-    Class boardCls = NSClassFromString(@"CHBoardView");
-    if (!boardCls) return nil;
-    for (UIWindow *w in UIApplication.sharedApplication.windows) {
-        if (w.windowLevel != UIWindowLevelNormal) continue; // skip our own overlay
-        id board = CH44FindViewOfClass(w.rootViewController.view, boardCls);
-        if (board) return board;
+static id CH44GameInResponderChain(id start) {
+    id r = start;
+    while (r) {
+        id g = CH44GameFromObject(r);
+        if (g) return g;
+        r = [r nextResponder];
     }
     return nil;
+}
+
+static void CH44CollectViews(UIView *root, NSMutableArray *out) {
+    if (!root) return;
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:root];
+    while (stack.count > 0) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        [out addObject:v];
+        for (UIView *sub in v.subviews) [stack addObject:sub];
+    }
+}
+
+static id CH44FindBoardView(void) {
+    Class boardCls = NSClassFromString(@"CHBoardView");
+    NSMutableArray *all = [NSMutableArray array];
+    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+        if (w.windowLevel >= UIWindowLevelAlert) continue; // our overlay + alerts
+        if (w.hidden) continue;
+        CH44CollectViews(w, all);
+    }
+    id exact = nil;
+    for (id v in all) {
+        if (boardCls && [v isKindOfClass:boardCls]) { exact = v; break; }
+    }
+    if (exact && CH44GameInResponderChain(exact)) return exact;
+    // Board-named views (coach/lesson boards, subclasses under other names).
+    for (id v in all) {
+        UIView *view = (UIView *)v;
+        if (view.hidden) continue;
+        NSString *name = NSStringFromClass([v class]);
+        if ([name localizedCaseInsensitiveContainsString:@"board"] && CH44GameInResponderChain(v)) return v;
+    }
+    // Any visible view whose responder chain reaches a CHGame.
+    for (id v in all) {
+        UIView *view = (UIView *)v;
+        if (view.hidden) continue;
+        if (CH44GameInResponderChain(v)) return v;
+    }
+    return exact; // nil (no board) or exact-but-gameless (caller reports it)
 }
 
 static SFGameContext CH44ContextForBoard(id board, NSString **detailOut) {
@@ -182,19 +234,23 @@ static SFGameContext CH44ContextForBoard(id board, NSString **detailOut) {
     Class analyzableCls = NSClassFromString(@"CHComputerAnalyzableGameViewController");
     Class gameVCCls = NSClassFromString(@"CHGameViewController");
 
-    BOOL sawGenericGameVC = NO;
+    // Pass 1 (hard guard): live-protocol conformance or any known
+    // live/daily/legacy controller ANYWHERE in the chain -> online,
+    // regardless of any offline-looking screen nearer the board.
     id r = board;
     while (r) {
-        // Hard online guard FIRST, per responder: protocol conformance or
-        // any known live/daily controller class anywhere up the chain.
-        if (liveProto && [r conformsToProtocol:liveProto]) {
+        if ((liveProto && [r conformsToProtocol:liveProto]) ||
+            CH44IsKind(r, liveCls) || CH44IsKind(r, dailyCls) || CH44IsKind(r, legacyCls)) {
             if (detailOut) *detailOut = @"Online game detected — AI refused.";
             return SFGameContextOnlineLiveOrDaily;
         }
-        if (CH44IsKind(r, liveCls) || CH44IsKind(r, dailyCls) || CH44IsKind(r, legacyCls)) {
-            if (detailOut) *detailOut = @"Online game detected — AI refused.";
-            return SFGameContextOnlineLiveOrDaily;
-        }
+        r = [r nextResponder];
+    }
+
+    // Pass 2: positively identified offline screens.
+    BOOL sawGenericGameVC = NO;
+    r = board;
+    while (r) {
         if (CH44IsKind(r, analysisCls)) {
             if (detailOut) *detailOut = @"Analysis board (offline).";
             return SFGameContextAnalysisBoard;
@@ -207,11 +263,19 @@ static SFGameContext CH44ContextForBoard(id board, NSString **detailOut) {
             if (detailOut) *detailOut = @"Play vs Computer (offline).";
             return SFGameContextVsComputerOffline;
         }
+        // Coach/lesson screens (e.g. play vs Zach) are offline content
+        // games; pass 1 above has already excluded any live context.
+        NSString *clsName = NSStringFromClass([r class]);
+        if ([clsName localizedCaseInsensitiveContainsString:@"coach"] ||
+            [clsName localizedCaseInsensitiveContainsString:@"lesson"]) {
+            if (detailOut) *detailOut = @"Coach/lesson game (offline).";
+            return SFGameContextVsComputerOffline;
+        }
         if (CH44IsKind(r, gameVCCls)) sawGenericGameVC = YES;
         r = [r nextResponder];
     }
-    if (sawGenericGameVC && !(liveProto && [board conformsToProtocol:liveProto])) {
-        if (detailOut) *detailOut = @"Game screen (offline assumed only with live-protocol check passed).";
+    if (sawGenericGameVC) {
+        if (detailOut) *detailOut = @"Game screen (offline; full-chain live scan passed).";
         return SFGameContextVsComputerOffline;
     }
     if (detailOut) *detailOut = @"Unknown context — AI refused (fail-closed).";
@@ -517,9 +581,8 @@ static void CH44SetAllowUser(id board, BOOL whiteAllowed, BOOL blackAllowed) {
         return;
     }
     self.boardView = board;
-    id game = CH44ObjectCall(board, NSSelectorFromString(@"chessGame"));
-    Class gameCls = NSClassFromString(@"CHGame");
-    if (!game || (gameCls && ![game isKindOfClass:gameCls])) {
+    id game = CH44GameInResponderChain(board);
+    if (!game) {
         [self setStatus:@"Board found, game model unavailable."];
         return;
     }
