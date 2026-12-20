@@ -333,8 +333,8 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
         uciOpts.skillLevel = 20;                                  // full strength: "calculates extremely well"
         uciOpts.limitStrength = NO;
         uciOpts.elo = 2850;
-        uciOpts.threads = 1;
-        uciOpts.hashMB = 16;
+        uciOpts.threads = 2;                                      // v20 extreme: deeper search
+        uciOpts.hashMB = 64;
         uciOpts.multipv = MAX(1, multipv);
 
         NSUInteger generation = ++self->_analysisGeneration;
