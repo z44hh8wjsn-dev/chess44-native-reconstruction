@@ -570,27 +570,45 @@ static BOOL CH44SyntheticTap(UIView *targetView) {
 // at hit-view coordinates. v9-v11 created the touch at the square's own
 // bounds centre on the SquareView, which does not match how the window
 // routes touches to the board's gesture recognizers.
-static BOOL CH44SyntheticTapHitTest(UIView *targetView, NSString **hitClassOut) {
-    if (!targetView) return NO;
+static BOOL CH44SyntheticTapHitTest(UIView *targetView, NSString **hitClassOut, int *stageOut) {
+    if (!targetView) { if (stageOut) *stageOut = 9; return NO; }
     UIWindow *win = targetView.window;
-    if (!win) return NO;
+    BOOL fallbackWin = NO;
+    if (!win) {
+        // LiveContainer guest views may report no window from here; fall back
+        // to a scene key window for hit-testing/sending (stage=1 records this).
+        fallbackWin = YES;
+        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+            if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindow *kw = ((UIWindowScene *)sc).keyWindow;
+            if (kw) { win = kw; break; }
+        }
+    }
     SEL initTouchSel = NSSelectorFromString(@"initAtPoint:inView:");
+    if (![[UITouch class] instancesRespondToSelector:initTouchSel]) {
+        SEL alt = NSSelectorFromString(@"_initAtPoint:inView:");
+        if ([[UITouch class] instancesRespondToSelector:alt]) initTouchSel = alt;
+        else { if (stageOut) *stageOut = 2; return NO; }
+    }
     SEL setPhaseSel = NSSelectorFromString(@"setPhase:");
+    if (![[UITouch class] instancesRespondToSelector:setPhaseSel]) { if (stageOut) *stageOut = 3; return NO; }
     SEL evSel = NSSelectorFromString(@"_initWithTouch:");
-    if (![[UITouch class] instancesRespondToSelector:initTouchSel]) return NO;
-    if (![[UITouch class] instancesRespondToSelector:setPhaseSel]) return NO;
     if (![[UIEvent class] instancesRespondToSelector:evSel]) {
         evSel = NSSelectorFromString(@"initWithTouch:");
-        if (![[UIEvent class] instancesRespondToSelector:evSel]) return NO;
+        if (![[UIEvent class] instancesRespondToSelector:evSel]) { if (stageOut) *stageOut = 4; return NO; }
     }
     @try {
-        CGPoint wp = [targetView convertPoint:CGPointMake(targetView.bounds.size.width / 2.0, targetView.bounds.size.height / 2.0) toView:win];
-        UIView *hit = [win hitTest:wp withEvent:nil] ?: targetView;
+        UIView *hit = targetView;
+        CGPoint hp = CGPointMake(targetView.bounds.size.width / 2.0, targetView.bounds.size.height / 2.0);
+        if (win) {
+            CGPoint wp = [targetView convertPoint:hp toView:win];
+            hit = [win hitTest:wp withEvent:nil] ?: targetView;
+            hp = [hit convertPoint:wp fromView:win];
+        }
         if (hitClassOut) *hitClassOut = NSStringFromClass([hit class]);
-        CGPoint hp = [hit convertPoint:wp fromView:win];
         UITouch *touch = ((id (*)(id, SEL, CGPoint, id))objc_msgSend)(
             ((id (*)(id, SEL))objc_msgSend)([UITouch class], NSSelectorFromString(@"alloc")), initTouchSel, hp, hit);
-        if (!touch) return NO;
+        if (!touch) { if (stageOut) *stageOut = 5; return NO; }
         __block UITouch *t = touch;
         __block UIWindow *w = win;
         void (^sendPhase)(UITouchPhase) = ^(UITouchPhase phase) {
@@ -599,20 +617,23 @@ static BOOL CH44SyntheticTapHitTest(UIView *targetView, NSString **hitClassOut) 
                 @try { [t setValue:@(CACurrentMediaTime()) forKey:@"timestamp"]; } @catch (id e2) {}
                 id evAlloc = ((id (*)(id, SEL))objc_msgSend)([UIEvent class], NSSelectorFromString(@"alloc"));
                 UIEvent *event = ((id (*)(id, SEL, id))objc_msgSend)(evAlloc, evSel, t);
-                [w sendEvent:event];
+                if (w) [w sendEvent:event];
+                else [[UIApplication sharedApplication] sendEvent:event];
             } @catch (id e) {}
         };
         sendPhase(UITouchPhaseBegan);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             sendPhase(UITouchPhaseEnded);
         });
+        if (stageOut) *stageOut = fallbackWin ? 1 : 0;
         return YES;
-    } @catch (id e) { return NO; }
+    } @catch (id e) { if (stageOut) *stageOut = 6; return NO; }
 }
 
 // Fallback tap: invoke a gesture recognizer's target action directly
 // (state forced to Began via KVC; every step @try-guarded).
 static int CH44TapRecogCount; // zero-initialised; incremented by the recognizer walk below
+static int CH44TapTargetCount;
 static BOOL CH44TapViaRecognizers(UIView *v) {
     UIView *cur = v;
     int depth = 0;
@@ -625,21 +646,38 @@ static BOOL CH44TapViaRecognizers(UIView *v) {
                     Ivar siv = class_getInstanceVariable([gr class], "_state");
                     if (siv) *(NSInteger *)((char *)(__bridge void *)gr + ivar_getOffset(siv)) = 3; // Ended
                 } @catch (id e) {}
-                id targets = [gr valueForKey:@"_targets"];
-                if (![targets isKindOfClass:[NSArray class]]) continue;
-                for (id info in (NSArray *)targets) {
-                    id tgt = nil;
-                    SEL act = NULL;
-                    @try { tgt = [info valueForKey:@"target"]; } @catch (id e) {}
-                    @try {
-                        id av = [info valueForKey:@"action"];
-                        if ([av isKindOfClass:[NSValue class]]) act = (SEL)[av pointerValue];
-                    } @catch (id e) {}
-                    if (tgt && act && [tgt respondsToSelector:act]) {
-                        ((void (*)(id, SEL, id))objc_msgSend)(tgt, act, gr);
-                        return YES;
+                @try {
+                    SEL ss = NSSelectorFromString(@"setState:");
+                    if ([gr respondsToSelector:ss]) ((void (*)(id, SEL, NSInteger))objc_msgSend)(gr, ss, 3);
+                } @catch (id e) {}
+                BOOL calledAny = NO;
+                id targets = nil;
+                @try { targets = [gr valueForKey:@"_targets"]; } @catch (id e) {}
+                if ([targets isKindOfClass:[NSArray class]]) {
+                    for (id info in (NSArray *)targets) {
+                        id tgt = nil;
+                        SEL act = NULL;
+                        @try { tgt = [info valueForKey:@"target"]; } @catch (id e) {}
+                        @try {
+                            id av = [info valueForKey:@"action"];
+                            if ([av isKindOfClass:[NSValue class]]) act = (SEL)[av pointerValue];
+                        } @catch (id e) {}
+                        if (tgt && act && [tgt respondsToSelector:act]) {
+                            ((void (*)(id, SEL, id))objc_msgSend)(tgt, act, gr);
+                            CH44TapTargetCount++;
+                            calledAny = YES;
+                        }
                     }
                 }
+                if (calledAny) return YES;
+                @try {
+                    SEL sa = NSSelectorFromString(@"_sendActions");
+                    if ([gr respondsToSelector:sa]) {
+                        ((void (*)(id, SEL))objc_msgSend)(gr, sa);
+                        CH44TapTargetCount++;
+                        return YES;
+                    }
+                } @catch (id e) {}
             } @catch (id e) {}
         }
         cur = cur.superview;
@@ -662,7 +700,7 @@ static NSString *CH44DiagIcon = nil;
 // selected — firing every method unconditionally (v11) could toggle a
 // selection back off.
 static BOOL CH44TapSquare(UIView *v) {
-    return CH44SyntheticTapHitTest(v, NULL);
+    return CH44SyntheticTapHitTest(v, NULL, NULL);
 }
 
 // Reconstructed game state for SwiftUI bot/coach boards whose game object
@@ -857,11 +895,13 @@ static BOOL CH44TapSquare(UIView *v) {
     if (!src || !dst) return NO;
     NSString *boardAtApply = _boardStr;
     CH44TapRecogCount = 0;
+    CH44TapTargetCount = 0;
     __block UIView *d = dst;
     __block UIView *s = src;
     __block int meth = 3;
+    __block int tapStage = 9;
     __block NSString *hitCls = nil;
-    BOOL ok = CH44SyntheticTapHitTest(src, &hitCls);
+    BOOL ok = CH44SyntheticTapHitTest(src, &hitCls, &tapStage);
     if (ok) meth = 0;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (!CH44SquareIsSelected(s) && CH44TapViaRecognizers(s)) meth = 1;
@@ -870,7 +910,10 @@ static BOOL CH44TapSquare(UIView *v) {
         if (!CH44SquareIsSelected(s)) {
             @try {
                 SEL aa = NSSelectorFromString(@"accessibilityActivate");
-                if ([s respondsToSelector:aa] && ((BOOL (*)(id, SEL))objc_msgSend)(s, aa)) meth = 2;
+                UIView *cur = s;
+                for (int ai = 0; ai < 12 && cur && meth != 2; ai++, cur = cur.superview) {
+                    if ([cur respondsToSelector:aa] && ((BOOL (*)(id, SEL))objc_msgSend)(cur, aa)) meth = 2;
+                }
             } @catch (id e) {}
         }
     });
@@ -881,7 +924,7 @@ static BOOL CH44TapSquare(UIView *v) {
         if (meth == 3 && CH44SquareIsSelected(s)) meth = 0;
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.60 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        CH44DiagTap = [NSString stringWithFormat:@"tapDiag hit=%@ gr=%d meth=%d sel=%d moved=%d", hitCls ?: @"-", CH44TapRecogCount, meth, CH44SquareIsSelected(s) ? 1 : 0, [_boardStr isEqualToString:boardAtApply] ? 0 : 1];
+        CH44DiagTap = [NSString stringWithFormat:@"tapDiag stg=%d hit=%@ gr=%d tg=%d meth=%d sel=%d moved=%d", tapStage, hitCls ?: @"-", CH44TapRecogCount, CH44TapTargetCount, meth, CH44SquareIsSelected(s) ? 1 : 0, [_boardStr isEqualToString:boardAtApply] ? 0 : 1];
     });
     (void)ok;
     return YES;
@@ -2284,7 +2327,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
 
     CGFloat pw = panel.frame.size.width;
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, pw - 40, 24)];
-    title.text = @"Chess44 AI v12";
+    title.text = @"Chess44 AI v13";
     title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     title.textColor = [UIColor labelColor];
     [clip addSubview:title];
