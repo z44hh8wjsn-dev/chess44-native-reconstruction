@@ -342,3 +342,9 @@ a move played while the engine is searched is never overwritten by the stale eng
 - In-process iOSGod/GameGuardian-style value scanner: search I8/I16/I32/I64/F32/F64, refine Same/More/Less/Changed, Set / Set All / Freeze / Restore, live results list, background scan with progress+cancel. Liquid Glass UI, morph open/close, custom gold flower-of-life floating icon.
 - Region enumeration resolves vm_region_recurse_64 at runtime via dlsym (vm_region_64 BASIC_INFO fallback); iOS 26 SDK object_name out-param handled. No third-party code; hotd0g (file sandbox escape) evaluated and not used — unnecessary in-process.
 - Limits: local plain numeric values only; online/server-tracked/encrypted values will not stick. Device runtime test pending user report.
+
+
+## Chess44 tweak v10 probe — SUCCESS (run 50601572315, commit 257577398728deac40a923a31dde3dc856678114)
+- Artifact: Chess44Tweak-dylib id 17356390458 (79,071,411 B), ad-hoc signed, arm64. First attempt ada35c188 failed: ARC cast disallowed (fixed with __bridge void*).
+- Based on ipsw class-dump headers for 4.10.44 (user-supplied Decompiler.com zip): SwiftChessBoard.ChessBoard.currentGameState (ChessBoardGameState.position = Chess_V1_Position{pieces, activeColor, castlingRights, halfmoveClock, fullmoveNumber, enPassant}) is the live FEN source; PlayBotViewModel.{chessboard,currentGameData,gameController}; EngineController.ChessGameController.{initialFen,currentNode}. Protocol method names stripped in listing, so v10 keeps v9 behavior (SquareView a11y recon + synthetic taps) and adds a read-only probe: ivar offsets + bounded hex dumps (cgs 128B, isFlipped, lastMoveMade 32B, vm gameController raw 32B not dereferenced, currentGameData 64B) surfaced as 'probe:' lines in diag and Ready status.
+- Next: user device test on bot board initial position + after a move; decode Swift struct layout from probe hex offline; v11 reads real FEN from position. Offline-only guard unchanged.
