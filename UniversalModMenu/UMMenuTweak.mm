@@ -156,31 +156,82 @@ struct UMRegion { uint64_t addr; uint64_t size; };
 // Enumerate readable+writable regions (recursing into submaps), skipping
 // the region covered by this dylib's own image so the search field's own
 // stored value does not self-match.
+// vm_region_recurse (32-bit compat symbol) is declared in the iOS SDK
+// headers but not exported on arm64 iOS, so a direct reference fails to
+// link. Resolve the _64 recurse entry point at runtime instead, and fall
+// back to plain vm_region_64 stepping if it is unavailable. This mirrors
+// how other in-process iOS scanners enumerate memory: the menu runs
+// inside the game process, so no sandbox escape is needed to read/write
+// our own address space.
+typedef kern_return_t (*UMRegionRecurse64Fn)(vm_map_t, vm_address_t *, vm_size_t *,
+                                             natural_t *, vm_region_recurse_info_64_t,
+                                             mach_msg_type_number_t *);
+static UMRegionRecurse64Fn UMGetRecurse64(void) {
+    static UMRegionRecurse64Fn fn = NULL;
+    static BOOL tried = NO;
+    if (!tried) {
+        tried = YES;
+        void *p = dlsym(RTLD_DEFAULT, "vm_region_recurse_64");
+        if (!p) p = dlsym(RTLD_DEFAULT, "mach_vm_region_recurse");
+        fn = (UMRegionRecurse64Fn)p;
+    }
+    return fn;
+}
+
 static void UMEnumRegionsRec(vm_map_t task, vm_address_t start, uint64_t endLimit,
                              natural_t depth, std::vector<UMRegion> &out,
                              uint64_t exBase, uint64_t exEnd) {
+    UMRegionRecurse64Fn recurse = UMGetRecurse64();
+    if (recurse) {
+        vm_address_t address = start;
+        while (address < endLimit) {
+            vm_size_t size = 0;
+            natural_t d = depth;
+            struct vm_region_submap_info_64 info;
+            mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+            kern_return_t kr = recurse(task, &address, &size, &d,
+                                       (vm_region_recurse_info_64_t)&info, &cnt);
+            if (kr != KERN_SUCCESS) break;
+            if (size == 0) break;
+            if (address >= endLimit) break;
+            uint64_t curAddr = address;
+            uint64_t curSize = size;
+            if (info.is_submap) {
+                UMEnumRegionsRec(task, curAddr, curAddr + curSize, depth + 1, out, exBase, exEnd);
+            } else if ((info.protection & VM_PROT_READ) && (info.protection & VM_PROT_WRITE)) {
+                uint64_t e = curAddr + curSize;
+                BOOL overlapExcluded = exEnd > exBase && curAddr < exEnd && e > exBase;
+                if (!overlapExcluded && curSize <= (256ull << 20)) {
+                    out.push_back({curAddr, curSize});
+                }
+            }
+            address = curAddr + curSize;
+        }
+        return;
+    }
+    // Fallback: step with vm_region_64. BASIC_INFO cannot flag submaps,
+    // so skip very large regions (likely submap containers/guards) and
+    // rely on the scanner's per-chunk read failures to skip any holes.
     vm_address_t address = start;
     while (address < endLimit) {
         vm_size_t size = 0;
-        natural_t d = depth;
-        struct vm_region_submap_info_64 info;
-        mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
-        kern_return_t kr = vm_region_recurse(task, &address, &size, &d,
-                                                  (vm_region_recurse_info_t)&info, &cnt);
+        struct vm_region_basic_info_64 info;
+        mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+        kern_return_t kr = vm_region_64(task, &address, &size, VM_REGION_BASIC_INFO_64,
+                                        (vm_region_info_t)&info, &cnt);
         if (kr != KERN_SUCCESS) break;
         if (size == 0) break;
         if (address >= endLimit) break;
         uint64_t curAddr = address;
         uint64_t curSize = size;
-        if (info.is_submap) {
-            UMEnumRegionsRec(task, curAddr, curAddr + curSize, depth + 1, out, exBase, exEnd);
-        } else if ((info.protection & VM_PROT_READ) && (info.protection & VM_PROT_WRITE)) {
+        if ((info.protection & VM_PROT_READ) && (info.protection & VM_PROT_WRITE)) {
             uint64_t e = curAddr + curSize;
             BOOL overlapExcluded = exEnd > exBase && curAddr < exEnd && e > exBase;
             if (!overlapExcluded && curSize <= (256ull << 20)) {
                 out.push_back({curAddr, curSize});
             }
         }
+        if (curAddr + curSize <= address) break; // overflow guard
         address = curAddr + curSize;
     }
 }
@@ -929,8 +980,13 @@ static UIImage *UMIconImage(void) {
     [clip addSubview:self.statusLabel];
 
     [window makeKeyAndVisible];
-    for (UIWindow *w in UIApplication.sharedApplication.windows) {
-        if (w != window && w.windowLevel == UIWindowLevelNormal) { [w makeKeyWindow]; break; }
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        BOOL restored = NO;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (w != window && w.windowLevel == UIWindowLevelNormal) { [w makeKeyWindow]; restored = YES; break; }
+        }
+        if (restored) break;
     }
 }
 
@@ -1196,8 +1252,12 @@ static void UMMenuTweakEntry(void) {
         __block void (^attempt)(void);
         attempt = ^{
             BOOL ready = NO;
-            for (UIWindow *w in UIApplication.sharedApplication.windows) {
-                if (w.windowLevel == UIWindowLevelNormal) { ready = YES; break; }
+            for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+                if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+                for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                    if (w.windowLevel == UIWindowLevelNormal) { ready = YES; break; }
+                }
+                if (ready) break;
             }
             if (ready) {
                 [[UMManager sharedManager] install];
