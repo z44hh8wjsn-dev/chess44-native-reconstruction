@@ -814,6 +814,7 @@ static BOOL CH44TapSquare(UIView *v) {
 - (NSArray<NSNumber *> *)threatenedSquares;
 - (NSArray<NSArray<NSNumber *> *> *)threatCapturePairs;
 - (NSDictionary *)brilliantInfoForUCI:(NSString *)uci;
+- (NSArray<NSDictionary<NSString *, id> *> *)gambitOffersAtCurrentPosition;
 - (NSString *)opponentMateThreatUCI;
 - (BOOL)applyUCIMove:(NSString *)uci;
 @end
@@ -1120,6 +1121,98 @@ static BOOL CH44ParseUCI5(NSString *uci, int *fromOut, int *toOut, char *promoOu
 // sacrifice !!. Returns nil when neither applies; otherwise a dictionary:
 //   sacrifice (BOOL), underpromotion (BOOL), netCp (NSNumber, mover material
 //   change after the exchange above; <= -80 for a sacrifice), offeredCp.
+- (NSArray<NSDictionary<NSString *, id> *> *)gambitOffersAtCurrentPosition {
+    if (!_boardReady) return @[];
+    (void)[self currentFEN];
+    if (!_boardStr || _boardStr.length != 64) return @[];
+    // Named gambits (M1): tabiya position (board + side to move) -> the
+    // gambit offer move. FENs are the position BEFORE the gambit is played.
+    static const char *kFen[] = {
+        "rnbqkbnr/ppp2ppp/8/3p4/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2",
+        "rnbqkbnr/ppp2ppp/8/3p4/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2",
+        "rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2",
+        "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1",
+        "rnbqkb1r/pppppppp/5n2/8/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2",
+        "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+        "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/2N5/PPPP1PPP/R1BQKBNR w KQkq - 0 3",
+        "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 4",
+        "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 0 3",
+        "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPPPPPP/RNBQKBNR w KQkq - 0 3",
+        "rnbqkbnr/pppp1ppp/8/8/3pP3/8/PPP1PPPP/RNBQKBNR w KQkq - 0 3",
+        "rnbqkbnr/pp1ppppp/8/8/3pP3/8/PPP2PPP/RNBQKBNR w KQkq - 0 3",
+        "rnbqkb1r/pp1ppppp/5n2/2pP4/2P5/8/PP2PPPP/RNBQKBNR b KQkq - 0 3",
+        "r1bq1rk1/2p1bppp/p1n2n2/1p2p3/4P3/1BP2N2/PP1P1PPP/RNBQR1K1 b - - 0 8",
+        "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKBNR b KQkq - 0 2",
+        "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKBNR b KQkq - 0 2",
+        "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 4",
+        "r1bqkb1r/pppp1ppp/2n2n2/4p3/4P3/2N2N2/PPPP1PPP/R1BQKBNR w KQkq - 0 4",
+        "rnbqkbnr/pppppppp/8/8/5P2/8/PPPPP1PP/RNBQKBNR b KQkq - 0 1",
+        "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/5N2/PPPP1PPP/RNBQKBNR w KQkq - 0 3",
+        "rnbqkb1r/pppp1ppp/5n2/4p3/2B1P3/8/PPPP1PPP/RNBQK1NR w KQkq - 0 3",
+    };
+    static const char *kUci[] = {
+        "c2c4", "e2e4", "e7e5", "e7e5", "e7e5", "f2f4", "f2f4", "b2b4", "f7f5", "d2d4",
+        "c2c3", "c2c3", "b7b5", "d7d5", "f7f5", "d7d5", "g1g5", "c3e5", "e7e5", "d2d4", "d2d4",
+    };
+    static const char *kName[] = {
+        "Queen's Gambit", "Blackmar-Diemer Gambit", "Albin Countergambit", "Englund Gambit",
+        "Budapest Gambit", "King's Gambit", "Vienna Gambit", "Evans Gambit", "Rousseau Gambit",
+        "Scotch Gambit", "Danish Gambit", "Smith-Morra Gambit", "Benko Gambit", "Marshall Attack",
+        "Latvian Gambit", "Elephant Gambit", "Stafford Gambit", "Halloween Gambit",
+        "From's Gambit", "Cochrane Gambit", "Urusov Gambit",
+    };
+    static const char *kShort[] = {
+        "Queen's", "B-D", "Albin", "Englund", "Budapest", "King's", "Vienna", "Evans", "Rousseau",
+        "Scotch", "Danish", "Morra", "Benko", "Marshall", "Latvian", "Elephant", "Stafford",
+        "Halloween", "From's", "Cochrane", "Urusov",
+    };
+    static const char *kBlurb[] = {
+        "pawn for central control, usually regained with tempo",
+        "pawn storm at the black king",
+        "space and tactical traps against d4",
+        "sharp trap gambit against d4",
+        "rapid development, traps on f2 and d4",
+        "f-pawn for rapid development and f7 pressure",
+        "fast f4 break, lines open at once",
+        "flank pawn for c3+d4 center and kingside attack",
+        "f5 counterplay against the Italian",
+        "central pressure with Bc4 coming",
+        "one-two pawns for both bishops out and a fast attack",
+        "pawn for open files and quick activity vs Sicilian",
+        "queenside pawns for long-term a/b-file pressure",
+        "pawn for a ferocious kingside attack",
+        "f5 counterattack, sharp club-level chaos",
+        "d5 counter, open the center with tempo",
+        "Ng5 offers the d5 pawn, trap-heavy",
+        "Nxe5 sacrifice, development storm",
+        "Bird Opening counterpunch",
+        "d4 pawn sac for attack vs Petroff",
+        "d4 sacrifice, both bishops out fast",
+    };
+    NSMutableArray *out = [NSMutableArray array];
+    const char *cur = _boardStr.UTF8String;
+    for (NSUInteger i = 0; i < sizeof(kFen) / sizeof(kFen[0]); i++) {
+        char expb[64];
+        int ei = 0;
+        const char *fp = kFen[i];
+        while (*fp && *fp != ' ') {
+            if (*fp == '/') fp++;
+            else if (*fp >= '1' && *fp <= '8') { int n = *fp++ - '0'; while (n-- > 0 && ei < 64) expb[ei++] = '.'; }
+            else if (ei < 64) expb[ei++] = *fp++;
+            else fp++;
+        }
+        if (ei != 64) continue;
+        const char *sp = strchr(kFen[i], ' ');
+        if (!sp || sp[1] != _sideToMove) continue;
+        if (memcmp(expb, cur, 64) != 0) continue;
+        [out addObject:@{ @"name": [NSString stringWithUTF8String:kName[i]],
+                           @"short": [NSString stringWithUTF8String:kShort[i]],
+                           @"uci": [NSString stringWithUTF8String:kUci[i]],
+                           @"blurb": [NSString stringWithUTF8String:kBlurb[i]] }];
+    }
+    return out;
+}
+
 - (NSDictionary *)brilliantInfoForUCI:(NSString *)uci {
     int from = 0, to = 0; char promo = 0;
     if (!_boardReady || !CH44ParseUCI5(uci, &from, &to, &promo)) return nil;
@@ -2847,7 +2940,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 - (void)cancelHints;
 - (void)updateHintsForFEN:(NSString *)fen;
 - (void)startHintAnalysisForFEN:(NSString *)fen movetimeMs:(NSInteger)movetimeMs stage:(NSInteger)stage;
-- (void)drawHintForUCI:(NSString *)uci brilliant:(BOOL)brilliant great:(BOOL)great extraDetail:(NSString *)extraDetail;
+- (void)drawHintForUCI:(NSString *)uci brilliant:(BOOL)brilliant great:(BOOL)great gambitShort:(NSString *)gambitShort extraDetail:(NSString *)extraDetail;
 - (NSDictionary *)brilliantChoiceForCandidates:(NSArray<NSDictionary<NSString *, id> *> *)candidates bestmove:(NSString *)bestmove;
 - (void)updateThreatsForFEN:(NSString *)fen;
 - (void)togglePanel;
@@ -3009,7 +3102,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 
     CGFloat pw = panel.frame.size.width;
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, pw - 40, 24)];
-    title.text = @"Chess44 AI v20";
+    title.text = @"Chess44 AI M1";
     title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     title.textColor = [UIColor labelColor];
     [clip addSubview:title];
@@ -3255,7 +3348,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     if (!board) {
         if (self.controller || self.gameObj) [self teardownController];
         self.boardView = nil; self.gameObj = nil;
-        [self setStatus:[NSString stringWithFormat:@"No game board found. v20 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"No game board found. M1 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
@@ -3274,7 +3367,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         }
     }
     if (!game) {
-        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v20 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. M1 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
@@ -3418,7 +3511,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
             }
             NSDictionary *choice0 = [s brilliantChoiceForCandidates:candidates bestmove:bestmoveUCI];
             NSString *chosen0 = choice0[@"move"];
-            [s drawHintForUCI:chosen0.length ? chosen0 : bestmoveUCI brilliant:[choice0[@"brilliant"] boolValue] great:NO extraDetail:[choice0[@"detail"] length] ? choice0[@"detail"] : nil];
+            [s drawHintForUCI:chosen0.length ? chosen0 : bestmoveUCI brilliant:[choice0[@"brilliant"] boolValue] great:NO gambitShort:choice0[@"gambitShort"] ?: @"" extraDetail:[choice0[@"detail"] length] ? choice0[@"detail"] : nil];
             s.hintStage = 1;
             [s startHintAnalysisForFEN:fen movetimeMs:10000 stage:1]; // brilliant hunt (v20 extreme)
         }];
@@ -3453,7 +3546,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         BOOL brilliant = [choice[@"brilliant"] boolValue];
         BOOL great = [choice[@"great"] boolValue];
         NSString *extra = choice[@"detail"];
-        [s drawHintForUCI:chosen.length ? chosen : bestmoveUCI brilliant:brilliant great:great extraDetail:extra.length ? extra : nil];
+        [s drawHintForUCI:chosen.length ? chosen : bestmoveUCI brilliant:brilliant great:great gambitShort:choice[@"gambitShort"] ?: @"" extraDetail:extra.length ? extra : nil];
         s.hintStage = 2;
     }];
 }
@@ -3465,7 +3558,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 // mate1 = +29900). "Nearly best" = within 80cp of the top move.
 // Returns @{move, brilliant, detail}; falls back to the engine best move.
 - (NSDictionary *)brilliantChoiceForCandidates:(NSArray<NSDictionary<NSString *, id> *> *)candidates bestmove:(NSString *)bestmove {
-    NSDictionary *fallback = @{ @"move": bestmove ?: @"", @"brilliant": @NO, @"great": @NO, @"detail": @"" };
+    NSDictionary *fallback = @{ @"move": bestmove ?: @"", @"brilliant": @NO, @"great": @NO, @"gambitShort": @"", @"detail": @"" };
     CH44ReconstructedModel *recon = [self.gameObj isKindOfClass:[CH44ReconstructedModel class]] ? (CH44ReconstructedModel *)self.gameObj : nil;
     if (!recon || candidates.count == 0 || bestmove.length == 0) return fallback;
     NSDictionary *bestCand = nil;
@@ -3477,6 +3570,37 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     NSInteger bestMate = [bestCand[@"mate"] integerValue];
     NSInteger bestDepth = [bestCand[@"depth"] integerValue];
     BOOL alreadyWinning = (bestMate > 0 && bestMate <= 2) || bestNorm >= 400;
+    // Gambit advisor (M1): a named gambit offer that the engine also rates
+    // (top move, or within 80cp of it, and not losing after) wins the arrow
+    // and carries its name/blurb in the status detail.
+    NSArray<NSDictionary<NSString *, id> *> *gambits = [recon gambitOffersAtCurrentPosition];
+    for (NSDictionary<NSString *, id> *g in gambits) {
+        NSString *gmove = g[@"uci"];
+        NSDictionary *gcand = nil;
+        for (NSDictionary<NSString *, id> *cand in candidates) {
+            if ([cand[@"move"] isEqualToString:gmove]) { gcand = cand; break; }
+        }
+        if (!gcand) continue;
+        NSInteger gNorm = [gcand[@"normCp"] integerValue];
+        NSInteger gMate = [gcand[@"mate"] integerValue];
+        if (!(gMate > 0 || gNorm >= -150)) continue;
+        BOOL gTop = [gmove isEqualToString:bestmove];
+        NSInteger gLoss = bestNorm - gNorm;
+        if (gLoss > 80 && !gTop) continue;
+        if (alreadyWinning && !gTop) continue;
+        NSDictionary *ginfo = [recon brilliantInfoForUCI:gmove];
+        BOOL gSac = ginfo && [ginfo[@"sacrifice"] boolValue];
+        NSMutableArray<NSString *> *gParts = [NSMutableArray array];
+        [gParts addObject:[NSString stringWithFormat:@"%@ \u2014 %@", g[@"name"], g[@"blurb"]]];
+        if (gSac) [gParts addObject:[NSString stringWithFormat:@"sacrifice net%ldcp", (long)[ginfo[@"netCp"] integerValue]]];
+        [gParts addObject:@"gambit!"];
+        if (gMate > 0) [gParts addObject:[NSString stringWithFormat:@"mate in %ld", (long)gMate]];
+        else [gParts addObject:[NSString stringWithFormat:@"%+ldcp", (long)gNorm]];
+        NSInteger gDepth = [gcand[@"depth"] integerValue];
+        if (gDepth > 0) [gParts addObject:[NSString stringWithFormat:@"depth%ld", (long)gDepth]];
+        if (gLoss > 0) [gParts addObject:[NSString stringWithFormat:@"-%ldcp vs best", (long)gLoss]];
+        return @{ @"move": gmove, @"brilliant": @(gSac), @"great": @NO, @"gambitShort": g[@"short"], @"detail": [gParts componentsJoinedByString:@" \u00b7 "] };
+    }
     for (NSDictionary<NSString *, id> *cand in candidates) {
         NSString *move = cand[@"move"];
         if (![move isKindOfClass:[NSString class]] || move.length < 4) continue;
@@ -3503,7 +3627,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         NSInteger candDepth = [cand[@"depth"] integerValue];
         if (candDepth > 0) [parts addObject:[NSString stringWithFormat:@"depth%ld", (long)candDepth]];
         if (loss > 0) [parts addObject:[NSString stringWithFormat:@"-%ldcp vs best", (long)loss]];
-        return @{ @"move": move, @"brilliant": @YES, @"great": @NO, @"detail": [parts componentsJoinedByString:@" · "] };
+        return @{ @"move": move, @"brilliant": @YES, @"great": @NO, @"gambitShort": @"", @"detail": [parts componentsJoinedByString:@" · "] };
     }
     // Great (Chess.com Classification V2): the only good move — critical to
     // the game. Detected by a big evaluation gap to the runner-up candidate.
@@ -3523,10 +3647,19 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     if (bestMate > 0) [dParts addObject:[NSString stringWithFormat:@"mate in %ld", (long)bestMate]];
     else [dParts addObject:[NSString stringWithFormat:@"%+ldcp", (long)bestNorm]];
     if (bestDepth > 0) [dParts addObject:[NSString stringWithFormat:@"depth%ld", (long)bestDepth]];
-    return @{ @"move": bestmove, @"brilliant": @NO, @"great": @(great), @"detail": [dParts componentsJoinedByString:@" · "] };
+    for (NSDictionary<NSString *, id> *g in gambits) {
+        if ([g[@"uci"] isEqualToString:bestmove]) continue;
+        for (NSDictionary<NSString *, id> *cand in candidates) {
+            if ([cand[@"move"] isEqualToString:g[@"uci"]]) {
+                [dParts addObject:[NSString stringWithFormat:@"%@ available: %@ (%+ldcp)", g[@"name"], g[@"uci"], (long)[cand[@"normCp"] integerValue]]];
+                break;
+            }
+        }
+    }
+    return @{ @"move": bestmove, @"brilliant": @NO, @"great": @(great), @"gambitShort": @"", @"detail": [dParts componentsJoinedByString:@" · "] };
 }
 
-- (void)drawHintForUCI:(NSString *)uci brilliant:(BOOL)brilliant great:(BOOL)great extraDetail:(NSString *)extraDetail {
+- (void)drawHintForUCI:(NSString *)uci brilliant:(BOOL)brilliant great:(BOOL)great gambitShort:(NSString *)gambitShort extraDetail:(NSString *)extraDetail {
     CH44ReconstructedModel *recon = [self.gameObj isKindOfClass:[CH44ReconstructedModel class]] ? (CH44ReconstructedModel *)self.gameObj : nil;
     NSString *detail = recon ? [recon hintDetailForUCI:uci] : @"";
     char piece = recon ? [recon hintPieceForUCI:uci] : 0;
@@ -3551,7 +3684,9 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     if ([detail containsString:@"CHECKMATE"]) text = [text stringByAppendingString:@" 🏆"];
     else if (brilliant) text = [text stringByAppendingString:@" !!"];
     else if (great) text = [text stringByAppendingString:@" !"];
+    else if (gambitShort.length) text = [text stringByAppendingString:[NSString stringWithFormat:@" ⚔%@", gambitShort]];
     else if (aggressive) text = [text stringByAppendingString:@" ⚔"];
+    self.hintLabel.font = [UIFont systemFontOfSize:(text.length > 18 ? 12 : 14) weight:UIFontWeightSemibold];
     self.hintLabel.text = text;
     CH44DiagHint = [NSString stringWithFormat:@"hint:%@%@", uci ?: @"?", diagDetail.length ? [@" " stringByAppendingString:diagDetail] : @""];
 
