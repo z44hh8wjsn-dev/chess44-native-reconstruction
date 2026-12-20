@@ -29,6 +29,19 @@
 
 #import "SFUCIClient.h"
 #import "StockfishAIController.h"
+#import "CH44IconData.h"
+
+// Floating-button artwork (embedded JPEG, decoded once) — the user's gold
+// flower-of-life image, same artwork as the Universal Mod Menu icon.
+static UIImage *CH44IconImage(void) {
+    static UIImage *img;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSData *data = [NSData dataWithBytes:kCH44IconJpeg length:kCH44IconJpegLen];
+        img = [UIImage imageWithData:data];
+    });
+    return img;
+}
 
 // ---------------------------------------------------------------------------
 // Dynamic-call helpers (the app's classes are never linked against; every
@@ -559,7 +572,7 @@ static BOOL CH44TapViaRecognizers(UIView *v) {
     while (cur && depth < 7) {
         for (UIGestureRecognizer *gr in cur.gestureRecognizers) {
             @try {
-                @try { [gr setValue:@(1) forKey:@"state"]; } @catch (id e) {}
+                @try { [gr setValue:@(3) forKey:@"state"]; } @catch (id e) {} // Ended: tap actions fire on recognition
                 id targets = [gr valueForKey:@"_targets"];
                 if (![targets isKindOfClass:[NSArray class]]) continue;
                 for (id info in (NSArray *)targets) {
@@ -581,6 +594,25 @@ static BOOL CH44TapViaRecognizers(UIView *v) {
         depth++;
     }
     return NO;
+}
+
+static NSString *CH44DiagTap = nil;
+
+// Tap a square by every dispatch path available. v10's synthetic UITouch
+// alone did not move the pawn on the SwiftUI bot board (the retry then hit
+// the tap-loop guard: "model rejected applying 'e2e4'"), so v11 also fires
+// accessibilityActivate and invokes gesture-recognizer targets directly.
+static BOOL CH44TapSquare(UIView *v) {
+    if (!v) return NO;
+    BOOL any = NO;
+    @try {
+        SEL aa = NSSelectorFromString(@"accessibilityActivate");
+        if ([v respondsToSelector:aa] &&
+            ((BOOL (*)(id, SEL))objc_msgSend)(v, aa)) any = YES;
+    } @catch (id e) {}
+    if (CH44TapViaRecognizers(v)) any = YES;
+    if (CH44SyntheticTap(v)) any = YES;
+    return any;
 }
 
 // Reconstructed game state for SwiftUI bot/coach boards whose game object
@@ -767,17 +799,21 @@ static BOOL CH44TapViaRecognizers(UIView *v) {
     if (sf < 0 || sf > 7 || sr < 0 || sr > 7 || df < 0 || df > 7 || dr < 0 || dr > 7) return NO;
     NSString *key = [NSString stringWithFormat:@"%@|%@", [self currentFEN] ?: @"", uci];
     NSTimeInterval now = CACurrentMediaTime();
-    if ([key isEqualToString:_lastApplyKey] && now - _lastApplyTime < 5.0) return NO; // tap-loop guard
+    if ([key isEqualToString:_lastApplyKey] && now - _lastApplyTime < 5.0) return YES; // taps already in flight (v10 returned NO -> misleading "model rejected")
     _lastApplyKey = [key copy];
     _lastApplyTime = now;
     UIView *src = _squareViews[@(sr * 8 + sf)];
     UIView *dst = _squareViews[@(dr * 8 + df)];
     if (!src || !dst) return NO;
-    BOOL ok = CH44SyntheticTap(src);
-    if (!ok) ok = CH44TapViaRecognizers(src);
+    NSString *boardAtApply = _boardStr;
+    BOOL ok = CH44TapSquare(src);
     __block UIView *d = dst;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (!CH44SyntheticTap(d)) (void)CH44TapViaRecognizers(d);
+    __block UIView *s = src;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        (void)CH44TapSquare(d);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.90 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CH44DiagTap = [NSString stringWithFormat:@"tapDiag sel=%d moved=%d", CH44SquareIsSelected(s) ? 1 : 0, [_boardStr isEqualToString:boardAtApply] ? 0 : 1];
     });
     return ok;
 }
@@ -2120,9 +2156,16 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     [btnGlass addSubview:CH44SheenView(btnGlass.bounds)];
     [floatBtn addSubview:btnGlass];
     [floatBtn sendSubviewToBack:btnGlass];
-    [floatBtn setTitle:@"AI" forState:UIControlStateNormal];
-    [floatBtn setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
-    floatBtn.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
+    // User's gold flower-of-life artwork replaces the "AI" text (same image
+    // as the Universal Mod Menu button), circular-clipped on the image view
+    // so the button layer's shadow stays unclipped.
+    [floatBtn setImage:CH44IconImage() forState:UIControlStateNormal];
+    floatBtn.imageView.contentMode = UIViewContentModeScaleAspectFill;
+    floatBtn.imageView.layer.cornerRadius = floatBtn.bounds.size.width / 2.0;
+    floatBtn.imageView.layer.masksToBounds = YES;
+    floatBtn.layer.borderWidth = 0.5;
+    floatBtn.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.4].CGColor;
+    floatBtn.accessibilityLabel = @"Chess44 AI";
     [floatBtn addTarget:self action:@selector(buttonPressed) forControlEvents:UIControlEventTouchDown];
     [floatBtn addTarget:self action:@selector(floatButtonTapped) forControlEvents:UIControlEventTouchUpInside];
     [floatBtn addTarget:self action:@selector(buttonReleased) forControlEvents:UIControlEventTouchUpOutside];
@@ -2166,7 +2209,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
 
     CGFloat pw = panel.frame.size.width;
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, pw - 40, 24)];
-    title.text = @"Chess44 AI v10";
+    title.text = @"Chess44 AI v11";
     title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     title.textColor = [UIColor labelColor];
     [clip addSubview:title];
@@ -2465,7 +2508,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     }
     NSString *rej = self.controller.lastRejectionReason;
     NSString *state = self.controller.isSearchInFlight ? @"Engine thinking…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
-    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @""]];
+    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @""]];
 }
 
 @end
