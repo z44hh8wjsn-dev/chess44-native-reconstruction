@@ -335,3 +335,10 @@ a move played while the engine is searched is never overwritten by the stale eng
 - Discovery (device diag): SwiftChessBoard SquareView accessibilityLabel reads e.g. "Black Rook h8" — full position observable without the opaque Swift game object.
 - v9: CH44ReconstructedModel rebuilds FEN from the 64 square labels every poll (side-to-move/en-passant/clocks by board diffing; castling inferred from king/rook home squares; tracker reseeds on initial position); local legal-move generator; moves applied by synthetic square taps (UITouch/UIEvent via window event dispatch, gesture-recognizer fallback, anti-loop rate limit). Offline-only guard unchanged.
 - Commits 3efce68 (v9) + 8778af0 (audit fixes). Run 50499712737 SUCCESS. Artifact Chess44Tweak-dylib id 17314342890 (79,068,547 bytes), adhoc signature OK, Mach-O arm64, no compile errors/warnings. Device test pending.
+
+
+## Universal Mod Menu dylib — SUCCESS (run 50581837125, commit 1023e0080a11d2a9495b5f22fa6e4c60f772a1fc)
+- Artifact: UniversalModMenu-dylib id 17346964718 (97,435 B), ad-hoc signed, arm64 iOS 17.0.
+- In-process iOSGod/GameGuardian-style value scanner: search I8/I16/I32/I64/F32/F64, refine Same/More/Less/Changed, Set / Set All / Freeze / Restore, live results list, background scan with progress+cancel. Liquid Glass UI, morph open/close, custom gold flower-of-life floating icon.
+- Region enumeration resolves vm_region_recurse_64 at runtime via dlsym (vm_region_64 BASIC_INFO fallback); iOS 26 SDK object_name out-param handled. No third-party code; hotd0g (file sandbox escape) evaluated and not used — unnecessary in-process.
+- Limits: local plain numeric values only; online/server-tracked/encrypted values will not stick. Device runtime test pending user report.
