@@ -564,15 +564,67 @@ static BOOL CH44SyntheticTap(UIView *targetView) {
     return YES;
 }
 
+// Synthetic tap delivered the way UIKit itself dispatches touches: hit-test
+// the square's window-space centre and attach the touch to the hit view
+// (usually the PieceView covering the square, not the SquareView below it)
+// at hit-view coordinates. v9-v11 created the touch at the square's own
+// bounds centre on the SquareView, which does not match how the window
+// routes touches to the board's gesture recognizers.
+static BOOL CH44SyntheticTapHitTest(UIView *targetView, NSString **hitClassOut) {
+    if (!targetView) return NO;
+    UIWindow *win = targetView.window;
+    if (!win) return NO;
+    SEL initTouchSel = NSSelectorFromString(@"initAtPoint:inView:");
+    SEL setPhaseSel = NSSelectorFromString(@"setPhase:");
+    SEL evSel = NSSelectorFromString(@"_initWithTouch:");
+    if (![[UITouch class] instancesRespondToSelector:initTouchSel]) return NO;
+    if (![[UITouch class] instancesRespondToSelector:setPhaseSel]) return NO;
+    if (![[UIEvent class] instancesRespondToSelector:evSel]) {
+        evSel = NSSelectorFromString(@"initWithTouch:");
+        if (![[UIEvent class] instancesRespondToSelector:evSel]) return NO;
+    }
+    @try {
+        CGPoint wp = [targetView convertPoint:CGPointMake(targetView.bounds.size.width / 2.0, targetView.bounds.size.height / 2.0) toView:win];
+        UIView *hit = [win hitTest:wp withEvent:nil] ?: targetView;
+        if (hitClassOut) *hitClassOut = NSStringFromClass([hit class]);
+        CGPoint hp = [hit convertPoint:wp fromView:win];
+        UITouch *touch = ((id (*)(id, SEL, CGPoint, id))objc_msgSend)(
+            ((id (*)(id, SEL))objc_msgSend)([UITouch class], NSSelectorFromString(@"alloc")), initTouchSel, hp, hit);
+        if (!touch) return NO;
+        __block UITouch *t = touch;
+        __block UIWindow *w = win;
+        void (^sendPhase)(UITouchPhase) = ^(UITouchPhase phase) {
+            @try {
+                ((void (*)(id, SEL, NSInteger))objc_msgSend)(t, setPhaseSel, (NSInteger)phase);
+                @try { [t setValue:@(CACurrentMediaTime()) forKey:@"timestamp"]; } @catch (id e2) {}
+                id evAlloc = ((id (*)(id, SEL))objc_msgSend)([UIEvent class], NSSelectorFromString(@"alloc"));
+                UIEvent *event = ((id (*)(id, SEL))objc_msgSend)(evAlloc, ev, t);
+                [w sendEvent:event];
+            } @catch (id e) {}
+        };
+        sendPhase(UITouchPhaseBegan);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            sendPhase(UITouchPhaseEnded);
+        });
+        return YES;
+    } @catch (id e) { return NO; }
+}
+
 // Fallback tap: invoke a gesture recognizer's target action directly
 // (state forced to Began via KVC; every step @try-guarded).
+static int CH44TapRecogCount; // zero-initialised; incremented by the recognizer walk below
 static BOOL CH44TapViaRecognizers(UIView *v) {
     UIView *cur = v;
     int depth = 0;
-    while (cur && depth < 7) {
+    while (cur && depth < 20) {
         for (UIGestureRecognizer *gr in cur.gestureRecognizers) {
+            CH44TapRecogCount++;
             @try {
-                @try { [gr setValue:@(3) forKey:@"state"]; } @catch (id e) {} // Ended: tap actions fire on recognition
+                @try { [gr setValue:@(3) forKey:@"_state"]; } @catch (id e) {}
+                @try {
+                    Ivar siv = class_getInstanceVariable([gr class], "_state");
+                    if (siv) *(NSInteger *)((char *)gr + ivar_getOffset(siv)) = 3; // Ended
+                } @catch (id e) {}
                 id targets = [gr valueForKey:@"_targets"];
                 if (![targets isKindOfClass:[NSArray class]]) continue;
                 for (id info in (NSArray *)targets) {
@@ -597,22 +649,20 @@ static BOOL CH44TapViaRecognizers(UIView *v) {
 }
 
 static NSString *CH44DiagTap = nil;
+static NSString *CH44DiagIcon = nil;
+// CH44TapRecogCount is declared above CH44TapViaRecognizers.
 
 // Tap a square by every dispatch path available. v10's synthetic UITouch
 // alone did not move the pawn on the SwiftUI bot board (the retry then hit
 // the tap-loop guard: "model rejected applying 'e2e4'"), so v11 also fires
 // accessibilityActivate and invokes gesture-recognizer targets directly.
+// v12: primary path is the hit-test synthetic tap (correct hit view +
+// window coordinates). Recognizer-direct and accessibilityActivate are
+// staged fallbacks in applyUCIMove, gated on the square actually becoming
+// selected — firing every method unconditionally (v11) could toggle a
+// selection back off.
 static BOOL CH44TapSquare(UIView *v) {
-    if (!v) return NO;
-    BOOL any = NO;
-    @try {
-        SEL aa = NSSelectorFromString(@"accessibilityActivate");
-        if ([v respondsToSelector:aa] &&
-            ((BOOL (*)(id, SEL))objc_msgSend)(v, aa)) any = YES;
-    } @catch (id e) {}
-    if (CH44TapViaRecognizers(v)) any = YES;
-    if (CH44SyntheticTap(v)) any = YES;
-    return any;
+    return CH44SyntheticTapHitTest(v, NULL);
 }
 
 // Reconstructed game state for SwiftUI bot/coach boards whose game object
@@ -806,16 +856,35 @@ static BOOL CH44TapSquare(UIView *v) {
     UIView *dst = _squareViews[@(dr * 8 + df)];
     if (!src || !dst) return NO;
     NSString *boardAtApply = _boardStr;
-    BOOL ok = CH44TapSquare(src);
+    CH44TapRecogCount = 0;
     __block UIView *d = dst;
     __block UIView *s = src;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    __block int meth = 3;
+    __block NSString *hitCls = nil;
+    BOOL ok = CH44SyntheticTapHitTest(src, &hitCls);
+    if (ok) meth = 0;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!CH44SquareIsSelected(s) && CH44TapViaRecognizers(s)) meth = 1;
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!CH44SquareIsSelected(s)) {
+            @try {
+                SEL aa = NSSelectorFromString(@"accessibilityActivate");
+                if ([s respondsToSelector:aa] && ((BOOL (*)(id, SEL))objc_msgSend)(s, aa)) meth = 2;
+            } @catch (id e) {}
+        }
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.85 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         (void)CH44TapSquare(d);
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.90 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        CH44DiagTap = [NSString stringWithFormat:@"tapDiag sel=%d moved=%d", CH44SquareIsSelected(s) ? 1 : 0, [_boardStr isEqualToString:boardAtApply] ? 0 : 1];
+        if (meth == 3 && CH44SquareIsSelected(s)) meth = 0;
     });
-    return ok;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.60 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CH44DiagTap = [NSString stringWithFormat:@"tapDiag hit=%@ gr=%d meth=%d sel=%d moved=%d", hitCls ?: @"-", CH44TapRecogCount, meth, CH44SquareIsSelected(s) ? 1 : 0, [_boardStr isEqualToString:boardAtApply] ? 0 : 1];
+    });
+    (void)ok;
+    return YES;
 }
 
 @end
@@ -2159,13 +2228,19 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     // User's gold flower-of-life artwork replaces the "AI" text (same image
     // as the Universal Mod Menu button), circular-clipped on the image view
     // so the button layer's shadow stays unclipped.
-    [floatBtn setImage:CH44IconImage() forState:UIControlStateNormal];
-    floatBtn.imageView.contentMode = UIViewContentModeScaleAspectFill;
-    floatBtn.imageView.layer.cornerRadius = floatBtn.bounds.size.width / 2.0;
-    floatBtn.imageView.layer.masksToBounds = YES;
+    UIImage *iconImg = CH44IconImage();
+    UIImageView *iconView = [[UIImageView alloc] initWithFrame:floatBtn.bounds];
+    iconView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    iconView.contentMode = UIViewContentModeScaleAspectFill;
+    iconView.image = iconImg;
+    iconView.layer.cornerRadius = floatBtn.bounds.size.width / 2.0;
+    iconView.layer.masksToBounds = YES;
+    iconView.userInteractionEnabled = NO;
+    [floatBtn addSubview:iconView];
     floatBtn.layer.borderWidth = 0.5;
     floatBtn.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.4].CGColor;
     floatBtn.accessibilityLabel = @"Chess44 AI";
+    CH44DiagIcon = iconImg ? [NSString stringWithFormat:@"%.0fx%.0f", iconImg.size.width, iconImg.size.height] : @"nil";
     [floatBtn addTarget:self action:@selector(buttonPressed) forControlEvents:UIControlEventTouchDown];
     [floatBtn addTarget:self action:@selector(floatButtonTapped) forControlEvents:UIControlEventTouchUpInside];
     [floatBtn addTarget:self action:@selector(buttonReleased) forControlEvents:UIControlEventTouchUpOutside];
@@ -2209,7 +2284,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
 
     CGFloat pw = panel.frame.size.width;
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, pw - 40, 24)];
-    title.text = @"Chess44 AI v11";
+    title.text = @"Chess44 AI v12";
     title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     title.textColor = [UIColor labelColor];
     [clip addSubview:title];
@@ -2508,7 +2583,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     }
     NSString *rej = self.controller.lastRejectionReason;
     NSString *state = self.controller.isSearchInFlight ? @"Engine thinking…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
-    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @""]];
+    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @""]];
 }
 
 @end
