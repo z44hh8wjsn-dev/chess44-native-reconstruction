@@ -415,3 +415,31 @@ different object graph per screen; v19 hardening covers the whole discovery path
 Device test pending: re-enter the screen that crashed several times (expect no crash now),
 bot + Play-in-Person either color: hint arrow ~0.5s after each move, bent knight arrows,
 thick red/green block arrows like the screenshot, pill unclipped, title "Chess44 AI v19".
+
+## Chess44 AI v20 — extreme brilliant hunt (BUILT)
+User: checkmated by Levy (coach); demanded studying ALL Chess.com brilliant/best rules and
+SUPER EXTREME calculation — take as long as needed for best result, but not ~1 minute.
+Research (fetched): Chess.com Classification V2 (support.chess.com article 8572705):
+Brilliant = best/nearly-best + good piece sacrifice; not in a bad position after; not
+completely winning without it; more generous for newer players. Great = critical/only good
+move. Tricky = sac/threat few would play (retreats/simple recaptures excluded). Traditional
+!! also covers counter-intuitive underpromotion and endgame swindles. User-supplied pattern
+list also covered: king-hunt sacs (Greek Gift Bxh7+), deflection/clearance, discovered/fork
+sacs, underpromo endgame tricks, desperado/check sacs, accept-vs-decline calculation.
+Changes:
+- Hunt: stage1 4.5s MultiPV-10 -> 10s MultiPV-15 full strength (stage0 300ms instant arrow
+  unchanged); controller analysis Threads 1->2, Hash 16->64MB (Skill already 20).
+- brilliantInfoForUCI: second-exchange material counted (opponent recapture of our
+  recapturer on the same square lowers the net).
+- brilliantChoiceForCandidates (v20): generous Chess.com thresholds kept (net <= -80cp,
+  <=80cp from best, eval-after >= -150cp or mating, not already winning unless top move);
+  NEW Great detection (best move >=150cp clear of runner-up -> pill "!", detail
+  "only good move · great!"); detail now shows "mate in N" + "depthNN" proof of calculation.
+- drawHintForUCI gained great: param (stage0 never labels Great at shallow depth).
+- Title "Chess44 AI v20".
+Build: commit 66bf70eb (blob-sha verified, both files full-size), build-tweak run 50632155126
+SUCCESS, artifact Chess44Tweak-dylib id 17368781209 (79,161,366 B zip; dylib 99,810,208 B by
+zip central-directory parse). Host run cancel raced (409, harmless); universal completed.
+Device test pending: bot/coach (Levy) + pass-and-play — instant arrow ~0.5s, deep verdict
+~10s (status shows depthNN); Greek-gift/deflection/underpromo sac positions should earn !!;
+only-move positions earn !. Levy rematch mandatory.
