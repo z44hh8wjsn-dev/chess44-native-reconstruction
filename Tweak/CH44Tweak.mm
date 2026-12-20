@@ -598,7 +598,7 @@ static BOOL CH44SyntheticTapHitTest(UIView *targetView, NSString **hitClassOut) 
                 ((void (*)(id, SEL, NSInteger))objc_msgSend)(t, setPhaseSel, (NSInteger)phase);
                 @try { [t setValue:@(CACurrentMediaTime()) forKey:@"timestamp"]; } @catch (id e2) {}
                 id evAlloc = ((id (*)(id, SEL))objc_msgSend)([UIEvent class], NSSelectorFromString(@"alloc"));
-                UIEvent *event = ((id (*)(id, SEL))objc_msgSend)(evAlloc, evSel, t);
+                UIEvent *event = ((id (*)(id, SEL, id))objc_msgSend)(evAlloc, evSel, t);
                 [w sendEvent:event];
             } @catch (id e) {}
         };
