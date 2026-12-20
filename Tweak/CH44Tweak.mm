@@ -2341,6 +2341,10 @@ static NSString *CH44HintPieceSymbol(char p) {
     }
 }
 
+static CGPoint CH44BoundsCenter(UIView *v) {
+    return v ? CGPointMake(v.bounds.size.width / 2.0, v.bounds.size.height / 2.0) : CGPointZero;
+}
+
 // Best-move arrow drawn in the overlay window (above the game board):
 // shaft with arrowhead from source square centre to destination square
 // centre, plus rings on both squares. Aggressive moves (capture / check /
@@ -3183,9 +3187,9 @@ static NSString *CH44HintPieceSymbol(char p) {
     UIView *src = [recon squareViewAtIndex:from];
     UIView *dst = [recon squareViewAtIndex:to];
     if (!src || !dst) return;
-    CGPoint sp = [src convertPoint:src.bounds.center toView:nil];
+    CGPoint sp = [src convertPoint:CH44BoundsCenter(src) toView:nil];
     sp = [self.window convertPoint:sp fromWindow:nil];
-    CGPoint dp = [dst convertPoint:dst.bounds.center toView:nil];
+    CGPoint dp = [dst convertPoint:CH44BoundsCenter(dst) toView:nil];
     dp = [self.window convertPoint:dp fromWindow:nil];
     [self.arrowView setFromPoint:sp toPoint:dp aggressive:aggressive];
 }
@@ -3210,7 +3214,7 @@ static NSString *CH44HintPieceSymbol(char p) {
     for (NSNumber *n in squares) {
         UIView *v = [recon squareViewAtIndex:n.intValue];
         if (!v) continue;
-        CGPoint p = [v convertPoint:v.bounds.center toView:nil];
+        CGPoint p = [v convertPoint:CH44BoundsCenter(v) toView:nil];
         p = [self.window convertPoint:p fromWindow:nil];
         [pts addObject:[NSValue valueWithCGPoint:p]];
     }
@@ -3219,7 +3223,7 @@ static NSString *CH44HintPieceSymbol(char p) {
         if (CH44ParseUCI5(mate, &mFrom, &mTo, &mPromo)) {
             UIView *v = [recon squareViewAtIndex:mTo];
             if (v) {
-                CGPoint p = [v convertPoint:v.bounds.center toView:nil];
+                CGPoint p = [v convertPoint:CH44BoundsCenter(v) toView:nil];
                 p = [self.window convertPoint:p fromWindow:nil];
                 [pts addObject:[NSValue valueWithCGPoint:p]];
             }
