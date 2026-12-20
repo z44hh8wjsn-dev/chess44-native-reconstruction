@@ -16,7 +16,8 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <mach/mach.h>
-#import <mach/mach_vm.h>
+#import <mach/vm_region.h>
+#import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <string.h>
@@ -24,6 +25,7 @@
 #import <unistd.h>
 #import <vector>
 #import <map>
+#import "UMIconData.h"
 #import <mutex>
 #import <atomic>
 #import <functional>
@@ -138,14 +140,14 @@ static double UMNumericValue(UMType type, uint64_t bits) {
 static BOOL UMReadBits(uint64_t addr, size_t sz, uint64_t *outBits) {
     uint64_t v = 0;
     vm_offset_t outSize = 0;
-    kern_return_t kr = mach_vm_read_overwrite(mach_task_self(), (vm_address_t)addr, sz, (vm_offset_t)&v, &outSize);
+    kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t)addr, sz, (vm_offset_t)&v, &outSize);
     if (kr != KERN_SUCCESS || outSize != sz) return NO;
     if (outBits) *outBits = v;
     return YES;
 }
 
 static BOOL UMWriteBits(uint64_t addr, uint64_t bits, size_t sz) {
-    kern_return_t kr = mach_vm_write(mach_task_self(), (vm_address_t)addr, (vm_offset_t)&bits, (mach_msg_type_number_t)sz);
+    kern_return_t kr = vm_write(mach_task_self(), (vm_address_t)addr, (vm_offset_t)&bits, (mach_msg_type_number_t)sz);
     return kr == KERN_SUCCESS;
 }
 
@@ -154,16 +156,16 @@ struct UMRegion { uint64_t addr; uint64_t size; };
 // Enumerate readable+writable regions (recursing into submaps), skipping
 // the region covered by this dylib's own image so the search field's own
 // stored value does not self-match.
-static void UMEnumRegionsRec(vm_map_t task, mach_vm_address_t start, uint64_t endLimit,
+static void UMEnumRegionsRec(vm_map_t task, vm_address_t start, uint64_t endLimit,
                              natural_t depth, std::vector<UMRegion> &out,
                              uint64_t exBase, uint64_t exEnd) {
-    mach_vm_address_t address = start;
+    vm_address_t address = start;
     while (address < endLimit) {
-        mach_vm_size_t size = 0;
+        vm_size_t size = 0;
         natural_t d = depth;
         struct vm_region_submap_info_64 info;
         mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
-        kern_return_t kr = mach_vm_region_recurse(task, &address, &size, &d,
+        kern_return_t kr = vm_region_recurse(task, &address, &size, &d,
                                                   (vm_region_recurse_info_t)&info, &cnt);
         if (kr != KERN_SUCCESS) break;
         if (size == 0) break;
@@ -184,10 +186,9 @@ static void UMEnumRegionsRec(vm_map_t task, mach_vm_address_t start, uint64_t en
 }
 
 static BOOL UMOwnImageRange(uint64_t *baseOut, uint64_t *endOut) {
-    Class cls = objc_getClass("UMManager");
-    if (!cls) return NO;
-    const struct mach_header *hdr = class_getImageHeader(cls);
-    if (!hdr) return NO;
+    Dl_info info;
+    if (dladdr((void *)&UMOwnImageRange, &info) == 0 || !info.dli_fbase) return NO;
+    const struct mach_header *hdr = (const struct mach_header *)info.dli_fbase;
     uint64_t base = (uint64_t)hdr;
     uint64_t end = base + sizeof(struct mach_header_64);
     const uint8_t *p = (const uint8_t *)hdr + ((hdr->magic == MH_MAGIC_64) ? sizeof(struct mach_header_64)
@@ -218,12 +219,6 @@ typedef enum {
 struct UMMatch { uint64_t addr; uint64_t bits; };
 struct UMOrig { uint64_t bits; size_t size; };
 
-// Private helper on UMEngine (defined in its @implementation below).
-@class UMEngine;
-@interface UMEngine (UMPrivate)
-- (BOOL)writeMatchAt:(UMMatch &)m bits:(uint64_t)bits type:(UMType)type;
-@end
-
 @interface UMEngine : NSObject
 + (instancetype)sharedEngine;
 - (NSUInteger)matchCount;
@@ -244,6 +239,7 @@ struct UMOrig { uint64_t bits; size_t size; };
 - (BOOL)isFrozen;
 - (UMType)currentType;
 - (void)clearAll;
+- (BOOL)writeMatchAt:(UMMatch &)m bits:(uint64_t)bits type:(UMType)type;
 @end
 
 @implementation UMEngine {
@@ -348,7 +344,7 @@ struct UMOrig { uint64_t bits; size_t size; };
                 uint64_t chunk = rg.size - off;
                 if (chunk > buf.size()) chunk = buf.size();
                 vm_offset_t outLen = 0;
-                kern_return_t kr = mach_vm_read_overwrite(mach_task_self(),
+                kern_return_t kr = vm_read_overwrite(mach_task_self(),
                                                           (vm_address_t)(rg.addr + off),
                                                           (mach_msg_type_number_t)chunk,
                                                           (vm_offset_t)buf.data(), &outLen);
@@ -522,6 +518,136 @@ struct UMOrig { uint64_t bits; size_t size; };
 
 @end
 
+// Liquid-glass helpers (Apple grey: ultra-thin blur + grey wash + diagonal
+// sheen + hairline border; shadow on the outer view, effects clipped inside).
+static UIView *UMGlassSheenView(CGRect frame) {
+    UIView *v = [[UIView alloc] initWithFrame:frame];
+    v.userInteractionEnabled = NO;
+    v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    CAGradientLayer *g = [CAGradientLayer layer];
+    g.frame = v.bounds;
+    g.colors = @[(__bridge id)[[UIColor whiteColor] colorWithAlphaComponent:0.22].CGColor,
+                 (__bridge id)[UIColor clearColor].CGColor,
+                 (__bridge id)[[UIColor blackColor] colorWithAlphaComponent:0.05].CGColor];
+    g.locations = @[@0.0, @0.45, @1.0];
+    g.startPoint = CGPointMake(0, 0);
+    g.endPoint = CGPointMake(1, 1);
+    [v.layer addSublayer:g];
+    return v;
+}
+
+static void UMGlassShadow(UIView *view) {
+    view.layer.shadowColor = [UIColor blackColor].CGColor;
+    view.layer.shadowOpacity = 0.20;
+    view.layer.shadowRadius = 22;
+    view.layer.shadowOffset = CGSizeMake(0, 10);
+}
+
+// Floating-button artwork (embedded JPEG, decoded once).
+static UIImage *UMIconImage(void) {
+    static UIImage *img;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSData *data = [NSData dataWithBytes:kUMIconJpeg length:kUMIconJpegLen];
+        img = [UIImage imageWithData:data];
+    });
+    return img;
+}
+
+// Glass segmented control (blur track + white pill that spring-slides).
+@interface UMGlassSeg : UIView
+@property (nonatomic, assign) NSInteger selectedIndex;
+@property (nonatomic, copy) void (^onSelect)(NSInteger index);
+- (instancetype)initWithTitles:(NSArray<NSString *> *)titles;
+- (void)setSelectedIndex:(NSInteger)index animated:(BOOL)animated notify:(BOOL)notify;
+@end
+
+@implementation UMGlassSeg {
+    UIView *_pill;
+    NSMutableArray<UIButton *> *_buttons;
+}
+
+- (instancetype)initWithTitles:(NSArray<NSString *> *)titles {
+    self = [super initWithFrame:CGRectZero];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+        blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self addSubview:blur];
+        UIView *wash = [[UIView alloc] initWithFrame:CGRectZero];
+        wash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        wash.backgroundColor = [[UIColor systemGrayColor] colorWithAlphaComponent:0.14];
+        wash.userInteractionEnabled = NO;
+        [self addSubview:wash];
+        _pill = [[UIView alloc] initWithFrame:CGRectZero];
+        _pill.backgroundColor = [UIColor systemBackgroundColor];
+        _pill.layer.shadowColor = [UIColor blackColor].CGColor;
+        _pill.layer.shadowOpacity = 0.12;
+        _pill.layer.shadowRadius = 4;
+        _pill.layer.shadowOffset = CGSizeMake(0, 2);
+        _pill.userInteractionEnabled = NO;
+        [self addSubview:_pill];
+        _buttons = [NSMutableArray array];
+        for (NSString *t in titles) {
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+            [b setTitle:t forState:UIControlStateNormal];
+            b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+            [b setTitleColor:[UIColor secondaryLabelColor] forState:UIControlStateNormal];
+            [b addTarget:self action:@selector(segTapped:) forControlEvents:UIControlEventTouchUpInside];
+            [self addSubview:b];
+            [_buttons addObject:b];
+        }
+        _selectedIndex = 0;
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.layer.cornerRadius = self.bounds.size.height / 2.0;
+    self.clipsToBounds = YES;
+    CGFloat inset = 4;
+    CGFloat segW = _buttons.count ? (self.bounds.size.width - inset * 2) / (CGFloat)_buttons.count : 0;
+    for (NSUInteger i = 0; i < _buttons.count; i++) {
+        _buttons[i].frame = CGRectMake(inset + (CGFloat)i * segW, inset, segW, self.bounds.size.height - inset * 2);
+        [_buttons[i] setTitleColor:(i == (NSUInteger)_selectedIndex) ? [UIColor labelColor]
+                                                                  : [UIColor secondaryLabelColor]
+                                                forState:UIControlStateNormal];
+    }
+    _pill.frame = CGRectMake(inset + (CGFloat)_selectedIndex * segW, inset, segW, self.bounds.size.height - inset * 2);
+    _pill.layer.cornerRadius = (self.bounds.size.height - inset * 2) / 2.0;
+}
+
+- (void)setSelectedIndex:(NSInteger)index animated:(BOOL)animated notify:(BOOL)notify {
+    _selectedIndex = index;
+    CGFloat inset = 4;
+    CGFloat segW = _buttons.count ? (self.bounds.size.width - inset * 2) / (CGFloat)_buttons.count : 0;
+    CGRect target = CGRectMake(inset + (CGFloat)index * segW, inset, segW, self.bounds.size.height - inset * 2);
+    if (animated) {
+        [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.7
+                            options:UIViewAnimationOptionAllowUserInteraction animations:^{
+            self->_pill.frame = target;
+            for (NSUInteger i = 0; i < self->_buttons.count; i++) {
+                [self->_buttons[i] setTitleColor:(i == (NSUInteger)index) ? [UIColor labelColor]
+                                                                        : [UIColor secondaryLabelColor]
+                                      forState:UIControlStateNormal];
+            }
+        } completion:nil];
+    } else {
+        _pill.frame = target;
+        [self layoutSubviews];
+    }
+    if (notify && self.onSelect) self.onSelect(index);
+}
+
+- (void)segTapped:(UIButton *)sender {
+    NSInteger idx = (NSInteger)[_buttons indexOfObject:sender];
+    if (idx == NSNotFound) return;
+    [self setSelectedIndex:idx animated:YES notify:YES];
+}
+
+@end
+
 // ---------------------------------------------------------------------------
 // Menu UI (passthrough window + draggable glass button/panel, like the
 // Chess44 tweak shell, self-contained here)
@@ -554,7 +680,7 @@ struct UMOrig { uint64_t bits; size_t size; };
 @property (nonatomic, strong) UIButton *floatButton;
 @property (nonatomic, strong) UITextField *searchField;
 @property (nonatomic, strong) UITextField *editField;
-@property (nonatomic, strong) UISegmentedControl *typeSeg;
+@property (nonatomic, strong) UMGlassSeg *typeSeg;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UIScrollView *resultsScroll;
 @property (nonatomic, strong) UISwitch *freezeSwitch;
@@ -563,9 +689,14 @@ struct UMOrig { uint64_t bits; size_t size; };
 @property (nonatomic, assign) CGPoint dragStartCenter;
 @property (nonatomic, assign) CGPoint dragStartLocation;
 @property (nonatomic, assign) BOOL dragMoved;
+@property (nonatomic, assign) CGPoint panelRestCenter;
 @property (nonatomic, strong) NSMutableArray<UITextField *> *rowFields;
 + (instancetype)sharedManager;
 - (void)install;
+- (void)buttonPressed;
+- (void)buttonReleased;
+- (void)glassButtonDown:(UIButton *)sender;
+- (void)glassButtonUp:(UIButton *)sender;
 - (UMType)selectedType;
 - (void)setStatus:(NSString *)text;
 - (void)rebuildRows;
@@ -581,7 +712,7 @@ struct UMOrig { uint64_t bits; size_t size; };
 }
 
 - (UMType)selectedType {
-    switch (self.typeSeg.selectedSegmentIndex) {
+    switch (self.typeSeg.selectedIndex) {
         case 1: return UMTypeF32;
         case 2: return UMTypeI64;
         case 3: return UMTypeF64;
@@ -595,16 +726,41 @@ struct UMOrig { uint64_t bits; size_t size; };
     self.statusLabel.text = text;
 }
 
-- (UIButton *)makeButton:(NSString *)title action:(SEL)sel frame:(CGRect)frame {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+- (UIButton *)makeButton:(NSString *)title action:(SEL)sel frame:(CGRect)frame primary:(BOOL)primary {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     b.frame = frame;
     [b setTitle:title forState:UIControlStateNormal];
     b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    b.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.85];
-    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    b.layer.cornerRadius = 8;
+    if (primary) {
+        b.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.88];
+        [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    } else {
+        b.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.14];
+        [b setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
+        b.layer.borderWidth = 0.5;
+        b.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35].CGColor;
+    }
+    b.layer.cornerRadius = frame.size.height / 2.0;
+    b.clipsToBounds = YES;
     [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    // Press spring: shrink on touch-down, restore on release.
+    [b addTarget:self action:@selector(glassButtonDown:) forControlEvents:UIControlEventTouchDown];
+    [b addTarget:self action:@selector(glassButtonUp:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     return b;
+}
+
+- (void)glassButtonDown:(UIButton *)sender {
+    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0.5
+                        options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        sender.transform = CGAffineTransformMakeScale(0.94, 0.94);
+    } completion:nil];
+}
+
+- (void)glassButtonUp:(UIButton *)sender {
+    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.6 initialSpringVelocity:0.8
+                        options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        sender.transform = CGAffineTransformIdentity;
+    } completion:nil];
 }
 
 - (UITextField *)makeField:(NSString *)placeholder frame:(CGRect)frame {
@@ -613,6 +769,12 @@ struct UMOrig { uint64_t bits; size_t size; };
     f.borderStyle = UITextBorderStyleRoundedRect;
     f.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
     f.font = [UIFont systemFontOfSize:14];
+    f.textColor = [UIColor labelColor];
+    f.tintColor = [UIColor labelColor];
+    f.backgroundColor = [UIColor tertiarySystemFillColor];
+    f.layer.borderWidth = 0.5;
+    f.layer.borderColor = [[UIColor separatorColor] colorWithAlphaComponent:0.6].CGColor;
+    f.layer.cornerRadius = frame.size.height / 2.0;
     f.autocorrectionType = UITextAutocorrectionTypeNo;
     f.clearButtonMode = UITextFieldViewModeWhileEditing;
     return f;
@@ -641,94 +803,119 @@ struct UMOrig { uint64_t bits; size_t size; };
     rootVC.view = root;
     window.rootViewController = rootVC;
 
-    // Floating MOD button.
+    // Floating button: custom artwork in a glass circle, press/drag springs.
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
-    btn.frame = CGRectMake(bounds.size.width - 84, bounds.size.height - 196, 58, 58);
-    btn.backgroundColor = [[UIColor systemRedColor] colorWithAlphaComponent:0.88];
-    btn.layer.cornerRadius = 29;
-    btn.layer.shadowColor = [UIColor blackColor].CGColor;
-    btn.layer.shadowOpacity = 0.25;
-    btn.layer.shadowRadius = 10;
-    btn.layer.shadowOffset = CGSizeMake(0, 4);
-    [btn setTitle:@"MOD" forState:UIControlStateNormal];
-    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    btn.frame = CGRectMake(bounds.size.width - 88, bounds.size.height - 200, 64, 64);
+    UMGlassShadow(btn);
+    UIView *btnGlass = [[UIView alloc] initWithFrame:btn.bounds];
+    btnGlass.layer.cornerRadius = 32;
+    btnGlass.layer.masksToBounds = YES;
+    btnGlass.layer.borderWidth = 0.5;
+    btnGlass.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.45].CGColor;
+    btnGlass.userInteractionEnabled = NO;
+    UIImageView *iconView = [[UIImageView alloc] initWithFrame:btnGlass.bounds];
+    iconView.image = UMIconImage();
+    iconView.contentMode = UIViewContentModeScaleAspectFill;
+    iconView.clipsToBounds = YES;
+    [btnGlass addSubview:iconView];
+    [btnGlass addSubview:UMGlassSheenView(btnGlass.bounds)];
+    [btn addSubview:btnGlass];
+    [btn sendSubviewToBack:btnGlass];
+    [btn addTarget:self action:@selector(buttonPressed) forControlEvents:UIControlEventTouchDown];
     [btn addTarget:self action:@selector(floatTapped) forControlEvents:UIControlEventTouchUpInside];
+    [btn addTarget:self action:@selector(buttonReleased) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     self.floatButton = btn;
     [root addSubview:btn];
     UIPanGestureRecognizer *btnPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
     [btn addGestureRecognizer:btnPan];
 
-    // Panel.
+    // Panel: liquid-glass card (blur + grey wash + sheen + hairline);
+    // shadow on the outer view, clipped content inside.
     CGFloat pw = MIN(bounds.size.width - 24, 380);
     UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(12, 70, pw, 600)];
-    panel.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.92];
-    panel.layer.cornerRadius = 18;
-    panel.layer.shadowColor = [UIColor blackColor].CGColor;
-    panel.layer.shadowOpacity = 0.3;
-    panel.layer.shadowRadius = 18;
-    panel.layer.shadowOffset = CGSizeMake(0, 8);
+    panel.backgroundColor = [UIColor clearColor];
+    UMGlassShadow(panel);
     panel.hidden = YES;
     self.panel = panel;
     [root addSubview:panel];
     UIPanGestureRecognizer *panelPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
     [panel addGestureRecognizer:panelPan];
+    self.panelRestCenter = panel.center;
+    UIView *clip = [[UIView alloc] initWithFrame:panel.bounds];
+    clip.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    clip.backgroundColor = [UIColor clearColor];
+    clip.layer.cornerRadius = 26;
+    clip.layer.masksToBounds = YES;
+    clip.layer.borderWidth = 0.5;
+    clip.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35].CGColor;
+    [panel addSubview:clip];
+    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+    blur.frame = clip.bounds;
+    blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [clip addSubview:blur];
+    UIView *wash = [[UIView alloc] initWithFrame:clip.bounds];
+    wash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    wash.backgroundColor = [[UIColor systemGrayColor] colorWithAlphaComponent:0.14];
+    wash.userInteractionEnabled = NO;
+    [clip addSubview:wash];
+    [clip addSubview:UMGlassSheenView(clip.bounds)];
 
     CGFloat y = 14;
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, y, pw - 32, 22)];
     title.text = @"Universal Mod Menu";
     title.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
     title.textColor = [UIColor labelColor];
-    [panel addSubview:title];
+    [clip addSubview:title];
     y += 26;
     UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(16, y, pw - 32, 16)];
     sub.text = @"Memory value editor · search, refine, edit, freeze";
     sub.font = [UIFont systemFontOfSize:11];
     sub.textColor = [UIColor secondaryLabelColor];
-    [panel addSubview:sub];
+    [clip addSubview:sub];
     y += 24;
 
     self.searchField = [self makeField:@"Current value (coins, ammo…)" frame:CGRectMake(16, y, pw - 32, 36)];
-    [panel addSubview:self.searchField];
+    [clip addSubview:self.searchField];
     y += 44;
 
-    self.typeSeg = [[UISegmentedControl alloc] initWithItems:@[@"I32", @"F32", @"I64", @"F64", @"I16", @"I8"]];
+    self.typeSeg = [[UMGlassSeg alloc] initWithTitles:@[@"I32", @"F32", @"I64", @"F64", @"I16", @"I8"]];
     self.typeSeg.frame = CGRectMake(16, y, pw - 32, 32);
-    self.typeSeg.selectedSegmentIndex = 0;
-    [panel addSubview:self.typeSeg];
+    [self.typeSeg setSelectedIndex:0 animated:NO notify:NO];
+    [clip addSubview:self.typeSeg];
     y += 42;
 
     CGFloat bw = (pw - 44) / 2.0;
-    [panel addSubview:[self makeButton:@"Search" action:@selector(searchTapped) frame:CGRectMake(16, y, bw, 36)]];
-    [panel addSubview:[self makeButton:@"Clear" action:@selector(clearTapped) frame:CGRectMake(16 + bw + 12, y, bw, 36)]];
+    [clip addSubview:[self makeButton:@"Search" action:@selector(searchTapped) frame:CGRectMake(16, y, bw, 36) primary:YES]];
+    [clip addSubview:[self makeButton:@"Clear" action:@selector(clearTapped) frame:CGRectMake(16 + bw + 12, y, bw, 36) primary:NO]];
     y += 44;
     CGFloat rw = (pw - 52) / 4.0;
-    [panel addSubview:[self makeButton:@"Same" action:@selector(refineSame) frame:CGRectMake(16, y, rw, 32)]];
-    [panel addSubview:[self makeButton:@"More" action:@selector(refineMore) frame:CGRectMake(24 + rw, y, rw, 32)]];
-    [panel addSubview:[self makeButton:@"Less" action:@selector(refineLess) frame:CGRectMake(32 + rw * 2, y, rw, 32)]];
-    [panel addSubview:[self makeButton:@"Changed" action:@selector(refineChanged) frame:CGRectMake(40 + rw * 3, y, rw, 32)]];
+    [clip addSubview:[self makeButton:@"Same" action:@selector(refineSame) frame:CGRectMake(16, y, rw, 32) primary:NO]];
+    [clip addSubview:[self makeButton:@"More" action:@selector(refineMore) frame:CGRectMake(24 + rw, y, rw, 32) primary:NO]];
+    [clip addSubview:[self makeButton:@"Less" action:@selector(refineLess) frame:CGRectMake(32 + rw * 2, y, rw, 32) primary:NO]];
+    [clip addSubview:[self makeButton:@"Changed" action:@selector(refineChanged) frame:CGRectMake(40 + rw * 3, y, rw, 32) primary:NO]];
     y += 40;
 
     self.editField = [self makeField:@"Set all to…" frame:CGRectMake(16, y, pw - 140, 36)];
-    [panel addSubview:self.editField];
-    [panel addSubview:[self makeButton:@"Set All" action:@selector(setAllTapped) frame:CGRectMake(pw - 116, y, 100, 36)]];
+    [clip addSubview:self.editField];
+    [clip addSubview:[self makeButton:@"Set All" action:@selector(setAllTapped) frame:CGRectMake(pw - 116, y, 100, 36) primary:NO]];
     y += 44;
 
     UILabel *freezeLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, y, 110, 30)];
     freezeLabel.text = @"Freeze value";
     freezeLabel.font = [UIFont systemFontOfSize:13];
     freezeLabel.textColor = [UIColor labelColor];
-    [panel addSubview:freezeLabel];
+    [clip addSubview:freezeLabel];
     self.freezeSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(126, y, 54, 30)];
+    self.freezeSwitch.onTintColor = [UIColor systemGreenColor];
     [self.freezeSwitch addTarget:self action:@selector(freezeToggled) forControlEvents:UIControlEventValueChanged];
-    [panel addSubview:self.freezeSwitch];
-    [panel addSubview:[self makeButton:@"Restore" action:@selector(restoreTapped) frame:CGRectMake(pw - 116, y, 100, 32)]];
+    [clip addSubview:self.freezeSwitch];
+    [clip addSubview:[self makeButton:@"Restore" action:@selector(restoreTapped) frame:CGRectMake(pw - 116, y, 100, 32) primary:NO]];
     y += 38;
 
     self.resultsScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, y, pw - 24, 168)];
     self.resultsScroll.backgroundColor = [[UIColor secondarySystemBackgroundColor] colorWithAlphaComponent:0.6];
     self.resultsScroll.layer.cornerRadius = 10;
-    [panel addSubview:self.resultsScroll];
+    [clip addSubview:self.resultsScroll];
     y += 176;
 
     self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, y, pw - 32, 150)];
@@ -739,7 +926,7 @@ struct UMOrig { uint64_t bits; size_t size; };
         @"3) Spend/earn in game, tap More/Less/Changed until few results. "
         @"4) Set All (or per-row Set) to your amount, or Freeze to lock it.\n"
         @"Local memory only — online/server values won't stick.";
-    [panel addSubview:self.statusLabel];
+    [clip addSubview:self.statusLabel];
 
     [window makeKeyAndVisible];
     for (UIWindow *w in UIApplication.sharedApplication.windows) {
@@ -765,33 +952,67 @@ struct UMOrig { uint64_t bits; size_t size; };
         CGFloat maxX = MAX(root.bounds.size.width - halfW, halfW);
         CGFloat maxY = MAX(root.bounds.size.height - halfH, halfH);
         v.center = CGPointMake(MIN(MAX(cx, halfW), maxX), MIN(MAX(cy, halfH), maxY));
+    } else if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled) {
+        if (v == self.floatButton) [self buttonReleased];
+        if (v == self.panel) self.panelRestCenter = v.center;
     }
 }
 
+- (void)buttonPressed {
+    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0.5
+                        options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.floatButton.transform = CGAffineTransformMakeScale(0.88, 0.88);
+    } completion:nil];
+}
+
+- (void)buttonReleased {
+    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.6 initialSpringVelocity:0.8
+                        options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.floatButton.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
 - (void)floatTapped {
+    [self buttonReleased];
     if (self.dragMoved) { self.dragMoved = NO; return; }
     self.panelOpen = !self.panelOpen;
     UIView *panel = self.panel;
+    UIButton *btn = self.floatButton;
+    if (!panel || !btn) { if (panel) panel.hidden = !self.panelOpen; return; }
     if (self.panelOpen) {
+        // Morph: spring out of the icon button into the panel.
+        CGPoint target = self.panelRestCenter;
+        if (CGPointEqualToPoint(target, CGPointZero)) target = panel.center;
         panel.hidden = NO;
+        panel.center = btn.center;
+        panel.transform = CGAffineTransformMakeScale(0.82, 0.82);
         panel.alpha = 0;
-        panel.transform = CGAffineTransformMakeScale(0.85, 0.85);
-        [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.6
-                            options:UIViewAnimationOptionAllowUserInteraction animations:^{
-            panel.alpha = 1;
+        [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.6
+                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            panel.center = target;
             panel.transform = CGAffineTransformIdentity;
+            panel.alpha = 1;
+            btn.alpha = 0.5;
+            btn.transform = CGAffineTransformMakeScale(0.85, 0.85);
         } completion:nil];
         [self rebuildRows];
     } else {
-        [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction
+        // Morph back into the button.
+        CGPoint btnCenter = btn.center;
+        [UIView animateWithDuration:0.32 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                          animations:^{
+            panel.center = btnCenter;
+            panel.transform = CGAffineTransformMakeScale(0.82, 0.82);
             panel.alpha = 0;
-            panel.transform = CGAffineTransformMakeScale(0.85, 0.85);
+            btn.alpha = 1;
+            btn.transform = CGAffineTransformIdentity;
         } completion:^(BOOL finished) {
             (void)finished;
             panel.hidden = YES;
             panel.transform = CGAffineTransformIdentity;
             panel.alpha = 1;
+            panel.center = self.panelRestCenter;
         }];
     }
 }
@@ -946,7 +1167,7 @@ struct UMOrig { uint64_t bits; size_t size; };
         [self.resultsScroll addSubview:f];
         [self.rowFields addObject:f];
 
-        UIButton *setBtn = [self makeButton:@"Set" action:@selector(rowSetTapped:) frame:CGRectMake(262, y, 52, 28)];
+        UIButton *setBtn = [self makeButton:@"Set" action:@selector(rowSetTapped:) frame:CGRectMake(262, y, 52, 28) primary:NO];
         setBtn.tag = (NSInteger)i;
         [self.resultsScroll addSubview:setBtn];
         y += 34;
