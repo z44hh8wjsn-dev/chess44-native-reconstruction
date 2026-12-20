@@ -623,7 +623,7 @@ static BOOL CH44TapViaRecognizers(UIView *v) {
                 @try { [gr setValue:@(3) forKey:@"_state"]; } @catch (id e) {}
                 @try {
                     Ivar siv = class_getInstanceVariable([gr class], "_state");
-                    if (siv) *(NSInteger *)((char *)gr + ivar_getOffset(siv)) = 3; // Ended
+                    if (siv) *(NSInteger *)((char *)(__bridge void *)gr + ivar_getOffset(siv)) = 3; // Ended
                 } @catch (id e) {}
                 id targets = [gr valueForKey:@"_targets"];
                 if (![targets isKindOfClass:[NSArray class]]) continue;
