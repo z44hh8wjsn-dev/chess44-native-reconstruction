@@ -1258,6 +1258,7 @@ static int CH44DiagBoardNamed = 0, CH44DiagGameChains = 0, CH44DiagGameVCs = 0;
 static NSString *CH44DiagBoardClasses = nil;
 static NSString *CH44DiagVCClasses = nil;
 static NSString *CH44DiagExtra = nil;
+static NSString *CH44DiagProbe = nil;
 static NSArray *CH44DiagSquareViews = nil;
 
 static NSString *CH44TopClassNames(NSDictionary *counts, int limit) {
@@ -1320,6 +1321,92 @@ static NSString *CH44ObjectDiagSummary(id obj, int maxIvars) {
     }
     free(ivs);
     return [parts componentsJoinedByString:@" "];
+}
+
+// --- v10 layout probe (decompiled 4.10.44 headers) ------------------------
+// ChessBoard.currentGameState (ChessBoardGameState: perspective, position,
+// specialPieces, legalMoves, ...) is the real FEN source: Position carries
+// pieces/activeColor/castlingRights/halfmoveClock/fullmoveNumber/enPassant.
+// Swift struct/array layouts cannot be read through ObjC accessors, so this
+// probe dumps ivar OFFSETS + raw bytes for offline decoding. Read-only and
+// bounds-checked against class_getInstanceSize; protocol-existential ivars
+// (gameController) are dumped as raw bytes only, never dereferenced.
+static Ivar CH44FindIvar(Class cls, const char *name) {
+    Class cur = cls;
+    while (cur && cur != [NSObject class]) {
+        unsigned int cnt = 0;
+        Ivar *ivs = class_copyIvarList(cur, &cnt);
+        for (unsigned int i = 0; i < cnt; i++) {
+            const char *nm = ivar_getName(ivs[i]);
+            if (nm && strcmp(nm, name) == 0) { Ivar f = ivs[i]; free(ivs); return f; }
+        }
+        free(ivs);
+        cur = class_getSuperclass(cur);
+    }
+    return NULL;
+}
+
+static NSString *CH44HexAt(id obj, ptrdiff_t off, NSUInteger len) {
+    if (!obj || off < 0) return @"-";
+    NSUInteger sz = class_getInstanceSize([obj class]);
+    if ((NSUInteger)off >= sz) return @"-";
+    if (len > sz - (NSUInteger)off) len = sz - (NSUInteger)off;
+    const uint8_t *p = (const uint8_t *)obj + off;
+    NSMutableString *s = [NSMutableString stringWithCapacity:len * 3];
+    for (NSUInteger i = 0; i < len; i++) {
+        if (i) [s appendString:@" "];
+        [s appendFormat:@"%02x", p[i]];
+    }
+    return s;
+}
+
+static NSString *CH44ProbeBoardState(NSArray *all, id vmObj) {
+    NSMutableArray *parts = [NSMutableArray array];
+    id cb = nil;
+    for (id v in all) {
+        if (![v isKindOfClass:[UIView class]]) continue;
+        NSString *n = NSStringFromClass([v class]);
+        if ([n hasSuffix:@".ChessBoard"]) { cb = v; break; }
+    }
+    if (!cb) {
+        for (id v in all) {
+            if ([v isKindOfClass:[UIView class]] && CH44FindIvar([v class], "currentGameState")) { cb = v; break; }
+        }
+    }
+    if (cb) {
+        [parts addObject:[NSString stringWithFormat:@"cb:%@", NSStringFromClass([cb class])]];
+        Ivar cgs = CH44FindIvar([cb class], "currentGameState");
+        if (cgs) {
+            ptrdiff_t off = ivar_getOffset(cgs);
+            [parts addObject:[NSString stringWithFormat:@"cgsOff=%ld cgs128=%@", (long)off, CH44HexAt(cb, off, 128)]];
+        } else {
+            [parts addObject:@"cgsOff=-"];
+        }
+        Ivar fl = CH44FindIvar([cb class], "isFlipped");
+        if (fl) [parts addObject:[NSString stringWithFormat:@"flipOff=%ld flip=%@", (long)ivar_getOffset(fl), CH44HexAt(cb, ivar_getOffset(fl), 1)]];
+        Ivar lm = CH44FindIvar([cb class], "lastMoveMade");
+        if (lm) [parts addObject:[NSString stringWithFormat:@"lmOff=%ld lm32=%@", (long)ivar_getOffset(lm), CH44HexAt(cb, ivar_getOffset(lm), 32)]];
+    } else {
+        [parts addObject:@"cb:-"];
+    }
+    if (vmObj) {
+        [parts addObject:[NSString stringWithFormat:@"vm:%@", NSStringFromClass([vmObj class])]];
+        for (NSString *cand in @[@"gameController", @"$__lazy_storage_$_gameController", @"_gameController"]) {
+            Ivar iv = CH44FindIvar([vmObj class], [cand UTF8String]);
+            if (iv) {
+                ptrdiff_t off = ivar_getOffset(iv);
+                [parts addObject:[NSString stringWithFormat:@"gcOff=%ld gc32=%@", (long)off, CH44HexAt(vmObj, off, 32)]];
+                break;
+            }
+        }
+        Ivar cg = CH44FindIvar([vmObj class], "currentGameData");
+        if (cg) [parts addObject:[NSString stringWithFormat:@"cgdOff=%ld cgd64=%@", (long)ivar_getOffset(cg), CH44HexAt(vmObj, ivar_getOffset(cg), 64)]];
+        Ivar ch = CH44FindIvar([vmObj class], "chessboard");
+        if (ch) [parts addObject:[NSString stringWithFormat:@"chessboardOff=%ld", (long)ivar_getOffset(ch)]];
+    }
+    NSString *joined = [parts componentsJoinedByString:@" "];
+    CH44DiagProbe = joined;
+    return joined;
 }
 
 static NSString *CH44BuildExtraDiag(NSArray *all, NSArray *vcs) {
@@ -1398,6 +1485,10 @@ static NSString *CH44BuildExtraDiag(NSArray *all, NSArray *vcs) {
     }
     if (CH44DiagGameVia) {
         [parts addObject:[NSString stringWithFormat:@"via:%@", CH44DiagGameVia]];
+    }
+    {
+        NSString *probe = CH44ProbeBoardState(all, vmObj);
+        if (probe.length) [parts addObject:[NSString stringWithFormat:@"probe:%@", probe]];
     }
 
     // Representative on-screen objects: a square, a piece, the SwiftUI
@@ -2075,7 +2166,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
 
     CGFloat pw = panel.frame.size.width;
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, pw - 40, 24)];
-    title.text = @"Chess44 AI v9";
+    title.text = @"Chess44 AI v10";
     title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     title.textColor = [UIColor labelColor];
     [clip addSubview:title];
@@ -2309,7 +2400,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     if (!board) {
         if (self.controller || self.gameObj) [self teardownController];
         self.boardView = nil; self.gameObj = nil;
-        [self setStatus:[NSString stringWithFormat:@"No game board found. v9 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"No game board found. v10 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
@@ -2327,7 +2418,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
         }
     }
     if (!game) {
-        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v9 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v10 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
@@ -2374,7 +2465,7 @@ static UIView *CH44Divider(UIView *parent, CGFloat y, CGFloat width) {
     }
     NSString *rej = self.controller.lastRejectionReason;
     NSString *state = self.controller.isSearchInFlight ? @"Engine thinking…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
-    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @""]];
+    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @""]];
 }
 
 @end
