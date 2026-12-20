@@ -328,7 +328,7 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
                       newGame:(BOOL)newGame
                timeoutSeconds:(NSTimeInterval)timeoutSeconds
                    completion:(SFAnalysisCompletion)completion {
-    SFAnalysisCompletion doneA = completion ?: ^(NSString *b, NSArray *c, NSError *e) {};
+    SFAnalysisCompletion doneA = completion ?: ^(NSString *b, NSArray<NSDictionary<NSString *, id> *> *c, NSError *e) {};
     if (fen.length == 0 || ![fen containsString:@"/"] || ![fen containsString:@" "]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             doneA(nil, @[], [self errorWithCode:SFUCIClientErrorInvalidFEN description:@"FEN failed sanity check"]);

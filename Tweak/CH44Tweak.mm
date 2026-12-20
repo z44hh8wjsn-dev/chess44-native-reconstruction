@@ -1085,10 +1085,11 @@ static BOOL CH44ParseUCI5(NSString *uci, int *fromOut, int *toOut, char *promoOu
         [seen addObject:key];
         [pairs addObject:@[@(from), @(victimSq)]];
     }
+    char *bp = b; // pointer alias so the block does not capture the array itself
     [pairs sortUsingComparator:^NSComparisonResult(NSArray<NSNumber *> *a, NSArray<NSNumber *> *b2) {
-        int va = CH44PieceValueCp(b[[a[1] intValue]]), vb = CH44PieceValueCp(b[[b2[1] intValue]]);
+        int va = CH44PieceValueCp(bp[[a[1] intValue]]), vb = CH44PieceValueCp(bp[[b2[1] intValue]]);
         if (va != vb) return va > vb ? NSOrderedAscending : NSOrderedDescending;
-        int aa = CH44PieceValueCp(b[[a[0] intValue]]), ab = CH44PieceValueCp(b[[b2[0] intValue]]);
+        int aa = CH44PieceValueCp(bp[[a[0] intValue]]), ab = CH44PieceValueCp(bp[[b2[0] intValue]]);
         if (aa != ab) return aa < ab ? NSOrderedAscending : NSOrderedDescending;
         return [a[0] compare:b2[0]];
     }];
@@ -2737,6 +2738,533 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 - (BOOL)pollCheap;
 - (void)cancelHints;
 - (void)updateHintsForFEN:(NSString *)fen;
+- (void)startHintAnalysisForFEN:(NSString *)fen movetimeMs:(NSInteger)movetimeMs stage:(NSInteger)stage;
+- (void)drawHintForUCI:(NSString *)uci brilliant:(BOOL)brilliant extraDetail:(NSString *)extraDetail;
+- (NSDictionary *)brilliantChoiceForCandidates:(NSArray<NSDictionary<NSString *, id> *> *)candidates bestmove:(NSString *)bestmove;
+- (void)updateThreatsForFEN:(NSString *)fen;
+- (void)togglePanel;
+- (void)floatButtonTapped;
+- (void)buttonPressed;
+- (void)buttonReleased;
+- (void)handleDrag:(UIPanGestureRecognizer *)gesture;
+- (void)settingsChanged;
+@end
+
+@implementation CH44Manager
+
++ (instancetype)sharedManager {
+    static CH44Manager *s;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [[CH44Manager alloc] init]; });
+    return s;
+}
+
+- (void)install {
+    if (self.window) return;
+
+    // Associate the overlay with a real window scene. A window created with
+    // initWithFrame: has no scene, and scene-based apps (modern Chess.com,
+    // and LiveContainer's host) do not display sceneless windows — the dylib
+    // loads but the menu is invisible. Size from the scene's coordinate
+    // space, not the physical screen, so placement also works inside
+    // LiveContainer virtual/multitask windows.
+    UIWindowScene *scene = nil;
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)s;
+        if (ws.activationState == UISceneActivationStateForegroundActive) { scene = ws; break; }
+        if (!scene) scene = ws;
+    }
+    CGRect bounds = scene ? scene.coordinateSpace.bounds : UIScreen.mainScreen.bounds;
+
+    UIWindow *window = scene ? [[CH44PassthroughWindow alloc] initWithWindowScene:scene]
+                             : [[CH44PassthroughWindow alloc] initWithFrame:bounds];
+    window.frame = bounds;
+    self.window = window;
+    window.windowLevel = UIWindowLevelAlert + 100;
+    window.backgroundColor = [UIColor clearColor];
+
+    UIViewController *rootVC = [[UIViewController alloc] init];
+    CH44OverlayView *root = [[CH44OverlayView alloc] initWithFrame:bounds];
+    root.backgroundColor = [UIColor clearColor];
+    rootVC.view = root;
+    window.rootViewController = rootVC;
+
+    // Best-move arrow layer: bottom of the overlay stack (button/panel sit
+    // above it), drawn in overlay-window coordinates.
+    self.arrowView = [[CH44ArrowView alloc] initWithFrame:root.bounds];
+    self.arrowView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.arrowView.hidden = YES;
+    [root addSubview:self.arrowView];
+
+    // Floating menu button: liquid-glass circle, press/drag springs.
+    UIButton *floatBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    floatBtn.frame = CGRectMake(bounds.size.width - 170, bounds.size.height * 0.62, 58, 58);
+    floatBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    CH44StyleGlassShadow(floatBtn);
+    UIView *btnGlass = [[UIView alloc] initWithFrame:floatBtn.bounds];
+    btnGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    btnGlass.layer.cornerRadius = floatBtn.bounds.size.width / 2.0;
+    btnGlass.layer.masksToBounds = YES;
+    btnGlass.layer.borderWidth = 0.5;
+    btnGlass.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.4].CGColor;
+    btnGlass.userInteractionEnabled = NO;
+    UIVisualEffectView *btnBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
+    btnBlur.frame = btnGlass.bounds;
+    btnBlur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [btnGlass addSubview:btnBlur];
+    UIView *btnWash = [[UIView alloc] initWithFrame:btnGlass.bounds];
+    btnWash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    btnWash.backgroundColor = [[UIColor systemGreenColor] colorWithAlphaComponent:0.35];
+    [btnGlass addSubview:btnWash];
+    [btnGlass addSubview:CH44SheenView(btnGlass.bounds)];
+    [floatBtn addSubview:btnGlass];
+    [floatBtn sendSubviewToBack:btnGlass];
+    // User's gold flower-of-life artwork replaces the "AI" text (same image
+    // as the Universal Mod Menu button), circular-clipped on the image view
+    // so the button layer's shadow stays unclipped.
+    UIImage *iconImg = CH44IconImage();
+    UIImageView *iconView = [[UIImageView alloc] initWithFrame:floatBtn.bounds];
+    iconView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    iconView.contentMode = UIViewContentModeScaleAspectFill;
+    iconView.image = iconImg;
+    iconView.layer.cornerRadius = floatBtn.bounds.size.width / 2.0;
+    iconView.layer.masksToBounds = YES;
+    iconView.userInteractionEnabled = NO;
+    [floatBtn addSubview:iconView];
+    floatBtn.layer.borderWidth = 0.5;
+    floatBtn.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.4].CGColor;
+    floatBtn.accessibilityLabel = @"Chess44 AI";
+    CH44DiagIcon = iconImg ? [NSString stringWithFormat:@"%.0fx%.0f", iconImg.size.width, iconImg.size.height] : @"nil";
+    [floatBtn addTarget:self action:@selector(buttonPressed) forControlEvents:UIControlEventTouchDown];
+    [floatBtn addTarget:self action:@selector(floatButtonTapped) forControlEvents:UIControlEventTouchUpInside];
+    [floatBtn addTarget:self action:@selector(buttonReleased) forControlEvents:UIControlEventTouchUpOutside];
+    [floatBtn addTarget:self action:@selector(buttonReleased) forControlEvents:UIControlEventTouchCancel];
+    self.floatButton = floatBtn;
+    [root addSubview:floatBtn];
+    UIPanGestureRecognizer *buttonPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
+    [floatBtn addGestureRecognizer:buttonPan];
+
+    // Floating hint box: a small glass pill riding above the button (it
+    // follows drags/press springs since it is a subview), showing the
+    // engine's best move even while the panel is closed.
+    UIView *hintBox = [[UIView alloc] initWithFrame:CGRectMake(-46, -40, 150, 32)];
+    hintBox.userInteractionEnabled = NO;
+    hintBox.layer.cornerRadius = 16;
+    hintBox.layer.masksToBounds = YES;
+    UIVisualEffectView *hintBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+    hintBlur.frame = hintBox.bounds;
+    hintBlur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [hintBox addSubview:hintBlur];
+    UILabel *hintLabel = [[UILabel alloc] initWithFrame:hintBox.bounds];
+    hintLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    hintLabel.textAlignment = NSTextAlignmentCenter;
+    hintLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    hintLabel.textColor = [UIColor whiteColor];
+    hintLabel.text = @"Hint: …";
+    [hintBox addSubview:hintLabel];
+    self.hintBox = hintBox;
+    self.hintLabel = hintLabel;
+    [floatBtn addSubview:hintBox];
+
+    // Panel: liquid-glass card — thin-material blur, grey wash, diagonal
+    // sheen, hairline border; shadow lives on the outer view, content is
+    // clipped by an inner container.
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(12, 90, bounds.size.width - 24, 492)];
+    panel.backgroundColor = [UIColor clearColor];
+    CH44StyleGlassShadow(panel);
+    panel.hidden = YES;
+    self.panel = panel;
+    [root addSubview:panel];
+    UIPanGestureRecognizer *panelPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
+    [panel addGestureRecognizer:panelPan];
+    self.panelRestCenter = panel.center;
+
+    UIView *clip = [[UIView alloc] initWithFrame:panel.bounds];
+    clip.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    clip.backgroundColor = [UIColor clearColor];
+    clip.layer.cornerRadius = 28;
+    clip.layer.masksToBounds = YES;
+    clip.layer.borderWidth = 0.5;
+    clip.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35].CGColor;
+    [panel addSubview:clip];
+    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+    blur.frame = clip.bounds;
+    blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [clip addSubview:blur];
+    UIView *wash = [[UIView alloc] initWithFrame:clip.bounds];
+    wash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    wash.backgroundColor = [[UIColor systemGrayColor] colorWithAlphaComponent:0.14];
+    wash.userInteractionEnabled = NO;
+    [clip addSubview:wash];
+    [clip addSubview:CH44SheenView(clip.bounds)];
+
+    CGFloat pw = panel.frame.size.width;
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, pw - 40, 24)];
+    title.text = @"Chess44 AI v18";
+    title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    title.textColor = [UIColor labelColor];
+    [clip addSubview:title];
+
+    UILabel *subtitle = [[UILabel alloc] initWithFrame:CGRectMake(20, 42, pw - 40, 18)];
+    subtitle.text = @"Offline only · Stockfish";
+    subtitle.font = [UIFont systemFontOfSize:12];
+    subtitle.textColor = [UIColor secondaryLabelColor];
+    [clip addSubview:subtitle];
+
+    CH44Divider(clip, 68, pw);
+
+    // v18: AI auto-play mode deleted entirely. The green arrow always hunts
+    // a brilliant (sound sacrifice) move first and otherwise shows the
+    // engine best move — there is nothing to enable and no strength setting.
+    UILabel *hintRowLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 78, 200, 32)];
+    hintRowLabel.text = @"Best-move arrow";
+    hintRowLabel.font = [UIFont systemFontOfSize:16];
+    hintRowLabel.textColor = [UIColor labelColor];
+    [clip addSubview:hintRowLabel];
+
+    UILabel *hintStateLabel = [[UILabel alloc] initWithFrame:CGRectMake(pw - 170, 78, 150, 32)];
+    hintStateLabel.text = @"● Auto";
+    hintStateLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    hintStateLabel.textColor = [UIColor systemGreenColor];
+    hintStateLabel.textAlignment = NSTextAlignmentRight;
+    [clip addSubview:hintStateLabel];
+
+    CH44Divider(clip, 122, pw);
+
+    UILabel *hintCaption = [[UILabel alloc] initWithFrame:CGRectMake(20, 132, pw - 40, 36)];
+    hintCaption.text = @"Green arrow hunts a sound sacrifice (!!) first — otherwise the best move. Fastest mate preferred.";
+    hintCaption.font = [UIFont systemFontOfSize:12];
+    hintCaption.textColor = [UIColor secondaryLabelColor];
+    hintCaption.numberOfLines = 2;
+    [clip addSubview:hintCaption];
+
+    CH44Divider(clip, 182, pw);
+
+    UILabel *threatLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 192, 220, 32)];
+    threatLabel.text = @"Opponent threats";
+    threatLabel.font = [UIFont systemFontOfSize:16];
+    threatLabel.textColor = [UIColor labelColor];
+    [clip addSubview:threatLabel];
+
+    self.threatSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(pw - 70, 192, 54, 32)];
+    self.threatSwitch.on = YES;
+    self.threatSwitch.onTintColor = [UIColor systemRedColor];
+    [self.threatSwitch addTarget:self action:@selector(settingsChanged) forControlEvents:UIControlEventValueChanged];
+    [clip addSubview:self.threatSwitch];
+
+    CH44Divider(clip, 236, pw);
+
+    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 246, pw - 40, 236)];
+    self.statusLabel.font = [UIFont systemFontOfSize:12];
+    self.statusLabel.textColor = [UIColor secondaryLabelColor];
+    self.statusLabel.numberOfLines = 0;
+    self.statusLabel.text = @"Open an offline game — the green arrow shows the best / brilliant move.";
+    [clip addSubview:self.statusLabel];
+
+    // Become visible, then hand key-window status back to the app window.
+    [window makeKeyAndVisible];
+    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+        if (w != window && w.windowLevel == UIWindowLevelNormal) { [w makeKeyWindow]; break; }
+    }
+
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.4 target:self selector:@selector(poll) userInfo:nil repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];
+    [self poll];
+}
+
+- (void)buttonPressed {
+    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0.5
+                        options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.floatButton.transform = CGAffineTransformMakeScale(0.88, 0.88);
+    } completion:nil];
+}
+
+- (void)buttonReleased {
+    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.6 initialSpringVelocity:0.8
+                        options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.floatButton.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+- (void)floatButtonTapped {
+    [self buttonReleased];
+    if (self.dragMoved) { self.dragMoved = NO; return; } // ended a drag, not a tap
+    [self togglePanel];
+}
+
+- (void)handleDrag:(UIPanGestureRecognizer *)gesture {
+    UIView *v = gesture.view;
+    UIView *root = v.superview;
+    if (!v || !root) return;
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        self.dragStartCenter = v.center;
+        self.dragStartLocation = [gesture locationInView:root];
+        if (v == self.floatButton) self.dragMoved = NO;
+    } else if (gesture.state == UIGestureRecognizerStateChanged) {
+        if (v == self.floatButton) self.dragMoved = YES;
+        CGPoint loc = [gesture locationInView:root];
+        CGFloat halfW = v.bounds.size.width / 2.0;
+        CGFloat halfH = v.bounds.size.height / 2.0;
+        CGFloat cx = loc.x - (self.dragStartLocation.x - self.dragStartCenter.x);
+        CGFloat cy = loc.y - (self.dragStartLocation.y - self.dragStartCenter.y);
+        CGFloat maxX = MAX(root.bounds.size.width - halfW, halfW);
+        CGFloat maxY = MAX(root.bounds.size.height - halfH, halfH);
+        v.center = CGPointMake(MIN(MAX(cx, halfW), maxX), MIN(MAX(cy, halfH), maxY));
+    } else if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled) {
+        if (v == self.floatButton) [self buttonReleased];
+        if (v == self.panel) self.panelRestCenter = v.center;
+    }
+}
+
+- (void)togglePanel {
+    self.panelOpen = !self.panelOpen;
+    [self poll];
+    UIView *panel = self.panel;
+    UIView *btn = self.floatButton;
+    if (!panel || !btn) {
+        if (panel) panel.hidden = !self.panelOpen;
+        return;
+    }
+    if (self.panelOpen) {
+        // Morph: spring out of the button into the panel, settle at rest.
+        CGPoint target = self.panelRestCenter;
+        if (CGPointEqualToPoint(target, CGPointZero)) target = panel.center;
+        panel.hidden = NO;
+        panel.center = btn.center;
+        panel.transform = CGAffineTransformMakeScale(0.82, 0.82);
+        panel.alpha = 0;
+        [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.6
+                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            panel.center = target;
+            panel.transform = CGAffineTransformIdentity;
+            panel.alpha = 1;
+            btn.alpha = 0.45;
+            btn.transform = CGAffineTransformMakeScale(0.85, 0.85);
+        } completion:nil];
+    } else {
+        // Morph back: shrink into the button, fade out, restore.
+        CGPoint btnCenter = btn.center;
+        [UIView animateWithDuration:0.32 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            panel.center = btnCenter;
+            panel.transform = CGAffineTransformMakeScale(0.82, 0.82);
+            panel.alpha = 0;
+            btn.alpha = 1;
+            btn.transform = CGAffineTransformIdentity;
+        } completion:^(BOOL finished) {
+            (void)finished;
+            panel.hidden = YES;
+            panel.transform = CGAffineTransformIdentity;
+            panel.alpha = 1;
+            panel.center = self.panelRestCenter;
+        }];
+    }
+}
+
+- (void)teardownController {
+    [self cancelHints];
+    if (self.controller) {
+        [self.controller cancelPendingMove];
+        [self.controller terminateEngine];
+        self.controller = nil;
+    }
+    self.adapter = nil;
+    self.engineStarted = NO;
+    self.lastFEN = nil;
+}
+
+- (void)settingsChanged {
+    // v18: the only setting left is the threats toggle. Hints (the green
+    // brilliant/best arrow) are always on; there is no AI auto-play mode.
+    if (!self.threatSwitch.on) {
+        [self.arrowView clearThreats];
+        CH44DiagThreat = nil;
+        self.threatFEN = nil;
+    } else {
+        self.threatFEN = nil; // redraw on next poll
+    }
+    [self poll];
+}
+- (void)setStatus:(NSString *)text {
+    if (![self.statusLabel.text isEqualToString:text]) self.statusLabel.text = text;
+}
+
+- (void)poll {
+    NSTimeInterval now = CACurrentMediaTime();
+    // v17 visibility guard: LiveContainer can resize/reposition the guest
+    // window after install, stranding the fixed-frame float button
+    // off-screen (reported: menu "disappeared", button sliver at edge).
+    // Re-clamp it into the overlay window every poll and re-show the
+    // window if something hid it.
+    if (self.floatButton && self.window) {
+        if (self.window.hidden) [self.window makeKeyAndVisible];
+        CGRect wb = self.window.bounds;
+        if (wb.size.width > 80 && wb.size.height > 80) {
+            CGPoint c = self.floatButton.center;
+            CGFloat half = self.floatButton.bounds.size.width / 2.0;
+            CGFloat nx = MIN(MAX(c.x, half + 8), wb.size.width - half - 8);
+            CGFloat ny = MIN(MAX(c.y, half + 8), wb.size.height - half - 8);
+            if (!CGPointEqualToPoint(c, CGPointMake(nx, ny))) self.floatButton.center = CGPointMake(nx, ny);
+            // Keep the floating hint pill fully on-screen whatever the
+            // button position (v17 screenshot: pill clipped at right edge).
+            if (self.hintBox) {
+                CGFloat btnOriginX = nx - self.floatButton.bounds.size.width / 2.0;
+                CGFloat minX = 4.0 - btnOriginX;
+                CGFloat maxX = wb.size.width - 4.0 - self.hintBox.bounds.size.width - btnOriginX;
+                CGFloat wantX = -46.0; // centred on the button whenever it fits
+                CGFloat pillX = MIN(MAX(wantX, minX), maxX);
+                if (fabs(pillX - wantX) > 0.5) {
+                    CGRect hf = self.hintBox.frame;
+                    hf.origin.x = pillX;
+                    self.hintBox.frame = hf;
+                }
+            }
+        }
+    }
+    // Fast path (v14): once a game is live, polling must stay cheap — the
+    // full discovery below walks the whole view tree and probes every VC,
+    // which cost visible frame drops. The cheap path revalidates the cached
+    // board/context and only reads the position.
+    if (self.gameObj && self.controller && self.boardView && self.adapter) {
+        if ([self pollCheap]) return;
+        [self teardownController];
+        self.gameObj = nil;
+        self.boardView = nil;
+    }
+    if (self.lastFullDiscovery > 0 && now - self.lastFullDiscovery < 1.2) return; // throttle expensive rediscovery
+    self.lastFullDiscovery = now;
+    id board = CH44FindBoardView();
+    if (!board) {
+        if (self.controller || self.gameObj) [self teardownController];
+        self.boardView = nil; self.gameObj = nil;
+        [self setStatus:[NSString stringWithFormat:@"No game board found. v10 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+                         CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
+                         CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
+        return;
+    }
+    self.boardView = board;
+    id game = CH44GameInResponderChain(board);
+    if (!game) {
+        // SwiftUI bot boards: reconstruct the position from the square
+        // views' accessibility labels and play through them directly.
+        CH44ReconstructedModel *recon = [CH44ReconstructedModel sharedModel];
+        [recon updateWithSquareViews:CH44DiagSquareViews];
+        if ([recon currentFEN]) {
+            game = recon;
+            CH44DiagGameVia = @"reconstructed";
+        }
+    }
+    if (!game) {
+        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v10 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+                         CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
+                         CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
+        return;
+    }
+
+    if (game != self.gameObj) {
+        // New game (or new screen): rebuild adapter+controller for its context.
+        [self teardownController];
+        self.gameObj = game;
+        NSString *detail = nil;
+        self.context = CH44ContextForBoard(board, &detail);
+        self.contextDetail = detail;
+        if (self.context == SFGameContextOnlineLiveOrDaily || self.context == SFGameContextUnknown) {
+            [self setStatus:[NSString stringWithFormat:@"%@\nHints are only available offline.", detail ?: @"Unsupported context."]];
+            return;
+        }
+        self.adapter = [[CH44GameAdapter alloc] initWithGame:game];
+        self.controller = [[StockfishAIController alloc] initWithGameModel:self.adapter context:self.context];
+        __weak CH44Manager *weakSelf = self;
+        // nil eval path: Stockfish uses the default net embedded in
+        // libstockfish.a (INCBIN in Stockfish's network.cpp).
+        [self.controller startEngineWithEvalFilePath:nil completion:^(NSError *error) {
+            CH44Manager *s = weakSelf;
+            if (!s) return;
+            s.engineStarted = (error == nil);
+            if (error) {
+                [s setStatus:[NSString stringWithFormat:@"%@\nEngine start failed: %@", s.contextDetail ?: @"", error.localizedDescription]];
+            } else {
+                s.lastFEN = nil;
+            }
+        }];
+    }
+
+    if (!self.controller) return;
+
+    // v18: no auto-play — the human makes every move. The controller exists
+    // only to run hint/brilliant analysis for the side to move.
+    NSString *fen = [self.adapter sf_fenForCurrentPosition];
+    if (fen.length > 0) self.lastFEN = fen;
+    if (fen.length > 0) [self updateHintsForFEN:fen];
+    if (fen.length > 0) [self updateThreatsForFEN:fen];
+    NSString *rej = self.controller.lastRejectionReason;
+    NSString *state = self.analyzing ? @"Calculating brilliant move…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
+    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @""]];
+}
+// Cheap live-game poll (v14 lag fix): no view-tree walks, no discovery
+// scans, no diagnostics. Validates the cached board is still on screen
+// and the context unchanged, then reads the position (64 cached square
+// labels for reconstructed boards) and notifies only on change.
+// Returns NO when the cache is stale, sending poll to full rediscovery.
+- (BOOL)pollCheap {
+    id board = self.boardView;
+    if (!board) return NO;
+    id sample = CH44DiagSquareViews.firstObject;
+    if (sample && [sample isKindOfClass:[UIView class]] && !((UIView *)sample).window) return NO;
+    NSString *detail = nil;
+    if (CH44ContextForBoard(board, &detail) != self.context) return NO;
+    CH44ReconstructedModel *recon = [self.gameObj isKindOfClass:[CH44ReconstructedModel class]] ? (CH44ReconstructedModel *)self.gameObj : nil;
+    if (recon && ![recon updateWithSquareViews:CH44DiagSquareViews]) return NO;
+    NSString *fen = [self.adapter sf_fenForCurrentPosition];
+    if (!fen.length) return NO;
+    self.lastFEN = fen;
+    [self updateHintsForFEN:fen];
+    [self updateThreatsForFEN:fen]; // the human plays the suggested move themselves
+    NSString *rej = self.controller.lastRejectionReason;
+    NSString *state = self.analyzing ? @"Calculating brilliant move…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
+    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @""]];
+    return YES;
+}
+
+- (void)cancelHints {
+    self.hintToken++;
+    self.analyzing = NO;
+    self.hintFEN = nil;
+    self.hintStage = 0;
+    if (self.controller) [self.controller cancelAnalysis];
+    if (self.arrowView) [self.arrowView clearArrow];
+    if (self.arrowView) [self.arrowView clearThreats];
+    self.threatFEN = nil;
+    CH44DiagThreat = nil;
+    if (self.hintLabel) self.hintLabel.text = @"Hint: …";
+    CH44DiagHint = nil;
+}
+
+// Hint state machine, called every poll with the live FEN. New position:
+// clear the old arrow and search quick (0.7s) so the arrow appears almost
+// immediately; when that lands, search maximum strength (4s, movetime-
+// bounded depth hunt for the fastest forced mate / most brilliant move)
+// and redraw with the refined best move. The human plays in between.
+- (void)updateHintsForFEN:(NSString *)fen {
+    if (!fen.length || !self.controller || self.analyzing) return;
+    if ([fen isEqualToString:self.hintFEN]) {
+        if (self.hintStage == 0) {
+            [self startHintAnalysisForFEN:fen movetimeMs:700 stage:0];
+        } else if (self.hintStage == 1) {
+            [self startHintAnalysisForFEN:fen movetimeMs:6000 stage:1];
+        }
+        return; // stage 2 = deep result already shown for this position
+    }
+    self.hintFEN = [fen copy];
+    self.hintStage = 0;
+    [self.arrowView clearArrow];
+    self.hintLabel.text = @"Hint: …";
+    CH44DiagHint = nil;
+    [self startHintAnalysisForFEN:fen movetimeMs:700 stage:0];
+}
+
 - (void)startHintAnalysisForFEN:(NSString *)fen movetimeMs:(NSInteger)movetimeMs stage:(NSInteger)stage {
     StockfishAIController *controller = self.controller;
     if (!controller) return;
@@ -2955,6 +3483,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         }
     }
 }
+
 
 @end
 

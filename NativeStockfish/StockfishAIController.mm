@@ -294,7 +294,7 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
 - (void)analyzeCurrentPositionWithMultipv:(NSInteger)multipv
                                movetimeMs:(NSInteger)movetimeMs
                                completion:(void (^)(NSString *, NSArray<NSDictionary<NSString *, id> *> *, NSError *))completion {
-    void (^done)(NSString *, NSArray *, NSError *) = completion ?: ^(NSString *b, NSArray *c, NSError *e) {};
+    void (^done)(NSString *, NSArray<NSDictionary<NSString *, id> *> *, NSError *) = completion ?: ^(NSString *b, NSArray<NSDictionary<NSString *, id> *> *c, NSError *e) {};
     dispatch_async(dispatch_get_main_queue(), ^{
         id<SFGameModel> model = self->_gameModel;
         if (!model) { done(nil, nil, [self hintErrorWithCode:-1 description:@"no game model attached"]); return; }
