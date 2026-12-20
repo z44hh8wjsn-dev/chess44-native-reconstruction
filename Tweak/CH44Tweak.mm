@@ -3470,7 +3470,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     } @catch (id e) {}
     NSString *rej = self.controller.lastRejectionReason;
     NSString *state = self.analyzing ? @"Calculating brilliant move…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
-    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @"", CH44DiagEndgame ? [NSString stringWithFormat:@"\n%@", CH44DiagEndgame] : @""];
+    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @"", CH44DiagEndgame ? [NSString stringWithFormat:@"\n%@", CH44DiagEndgame] : @""]];
 }
 // Cheap live-game poll (v14 lag fix): no view-tree walks, no discovery
 // scans, no diagnostics. Validates the cached board is still on screen
@@ -3493,7 +3493,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     [self updateThreatsForFEN:fen]; // the human plays the suggested move themselves
     NSString *rej = self.controller.lastRejectionReason;
     NSString *state = self.analyzing ? @"Calculating brilliant move…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
-    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @"", CH44DiagEndgame ? [NSString stringWithFormat:@"\n%@", CH44DiagEndgame] : @""];
+    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @"", CH44DiagEndgame ? [NSString stringWithFormat:@"\n%@", CH44DiagEndgame] : @""]];
     return YES;
 }
 
