@@ -1,57 +1,57 @@
-# Build result Ã¢ÂÂ VERIFIED SUCCESS on GitHub Actions macOS runner
+# Build result ÃÂ¢ÃÂÃÂ VERIFIED SUCCESS on GitHub Actions macOS runner
 
 - Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50298178857
-- Conclusion: **success** (workflow_dispatch, head `9957a16`, 2026-12-18 12:46Ã¢ÂÂ12:58 UTC)
+- Conclusion: **success** (workflow_dispatch, head `9957a16`, 2026-12-18 12:46ÃÂ¢ÃÂÃÂ12:58 UTC)
 - Runner: macOS (Apple silicon), Xcode 26.6, iPhoneOS 26.5 SDK, clang targeting `arm64-apple-ios17.0`
 
 Steps (all success):
-1. `Build Stockfish 19 for iOS (arm64-apple-ios17.0)` Ã¢ÂÂ official sf_19 sources compiled
+1. `Build Stockfish 19 for iOS (arm64-apple-ios17.0)` ÃÂ¢ÃÂÃÂ official sf_19 sources compiled
    with the Makefile's apple-silicon flags; `libstockfish.a` archived (25 objects,
    95 MB, `arm64` per `lipo -info`), NNUE nets fetched via Stockfish's `make net`.
-2. `Verify engine library` Ã¢ÂÂ `nm -C` shows `T Stockfish::UCIEngine::loop()`.
-3. `Build NativeStockfish module for iOS` Ã¢ÂÂ `xcodebuild build -scheme NativeStockfish
+2. `Verify engine library` ÃÂ¢ÃÂÃÂ `nm -C` shows `T Stockfish::UCIEngine::loop()`.
+3. `Build NativeStockfish module for iOS` ÃÂ¢ÃÂÃÂ `xcodebuild build -scheme NativeStockfish
    -destination 'generic/platform=iOS'` **BUILD SUCCEEDED**:
    `SFUCIClient.mm` and `StockfishAIController.mm` compiled (ObjC++, ARC),
    Swift facade compiled, linked against `libstockfish.a`.
 
 ## Defects found by the real compiler and fixed during bring-up
 
-1. `Package.swift`: invalid `headers:` argument Ã¢ÂÂ headers moved to `include/` (SwiftPM layout).
-2. `Package.swift`: `cxxLanguageStandard: .c++17` does not parse Ã¢ÂÂ `.cxx17`.
-3. Mixed Swift+ObjC++ in one SwiftPM target is unsupported Ã¢ÂÂ split into
+1. `Package.swift`: invalid `headers:` argument ÃÂ¢ÃÂÃÂ headers moved to `include/` (SwiftPM layout).
+2. `Package.swift`: `cxxLanguageStandard: .c++17` does not parse ÃÂ¢ÃÂÃÂ `.cxx17`.
+3. Mixed Swift+ObjC++ in one SwiftPM target is unsupported ÃÂ¢ÃÂÃÂ split into
    `NativeStockfishCore` (ObjC++) + `NativeStockfish` (Swift facade, depends on Core).
-4. `NS_ERROR_ENUM` domain must be a declared global constant Ã¢ÂÂ added
+4. `NS_ERROR_ENUM` domain must be a declared global constant ÃÂ¢ÃÂÃÂ added
    `extern NSString *const SFUCIClientErrorDomain;`.
 5. Missing `*` on `SFControllerOptions *options` property.
-6. Duplicate synthesized ivar for `engineClient` Ã¢ÂÂ backing ivar + manual getter.
-7. (Workflow) retired `macos-14` runner label cancelled jobs instantly Ã¢ÂÂ `macos-latest`.
+6. Duplicate synthesized ivar for `engineClient` ÃÂ¢ÃÂÃÂ backing ivar + manual getter.
+7. (Workflow) retired `macos-14` runner label cancelled jobs instantly ÃÂ¢ÃÂÃÂ `macos-latest`.
 
 ## What this proves / does not prove
 
 Proves: the delivered native integration (SFUCIClient + StockfishAIController + Swift
 facade) and Stockfish 19 genuinely compile and link for ARM64 iOS with Xcode 26.6 /
-iPhoneOS 26.5 SDK Ã¢ÂÂ the same SDK generation as the recovered Chess.com 4.10.44 binary.
+iPhoneOS 26.5 SDK ÃÂ¢ÃÂÃÂ the same SDK generation as the recovered Chess.com 4.10.44 binary.
 
 Does not yet prove: a full Chess.com app build (the original Xcode project and app
-implementation sources are not available from the IPA Ã¢ÂÂ see MISSING-IMPLEMENTATIONS.md),
+implementation sources are not available from the IPA ÃÂ¢ÃÂÃÂ see MISSING-IMPLEMENTATIONS.md),
 nor runtime behavior on simulator/device (launch/gameplay/memory tests require an app
 target; the module compiled here is generic-destination, i.e. compile+link verified,
 not launched).
 
 Next verification step (optional, needs an app/test target): `xcodebuild test` on an
-iOS Simulator destination exercising SFUCIClient start Ã¢ÂÂ bestmove Ã¢ÂÂ stop/restart.
+iOS Simulator destination exercising SFUCIClient start ÃÂ¢ÃÂÃÂ bestmove ÃÂ¢ÃÂÃÂ stop/restart.
 
 ---
 
-# IPA build Ã¢ÂÂ VERIFIED SUCCESS on GitHub Actions macOS runner (2026-12-18)
+# IPA build ÃÂ¢ÃÂÃÂ VERIFIED SUCCESS on GitHub Actions macOS runner (2026-12-18)
 
 - Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50334469725
   (attempt 1, head commit `6868397`; artifact `Chess44Host-IPA`, 151.0 MB, plus
   `build-logs-and-tests` artifact with full logs of every step and the xcresult bundle)
 - Runner/toolchain: macOS (Apple silicon), **Xcode 26.6**, **iPhoneOS 26.5 SDK** (`macos-latest`)
-- App: **Chess44Host** (clean-room host app in `App/` + `project.yml` Ã¢ÂÂ NOT the Chess.com app;
+- App: **Chess44Host** (clean-room host app in `App/` + `project.yml` ÃÂ¢ÃÂÃÂ NOT the Chess.com app;
   no Chess.com code or assets. The original Chess.com Xcode project is unavailable, see above.)
-- Bundle identifier: `dev.chess44.hostapp` ÃÂ· Version 1.0 (1) ÃÂ· **Minimum iOS 17.0** ÃÂ· **ARM64** (`lipo`: non-fat arm64)
+- Bundle identifier: `dev.chess44.hostapp` ÃÂÃÂ· Version 1.0 (1) ÃÂÃÂ· **Minimum iOS 17.0** ÃÂÃÂ· **ARM64** (`lipo`: non-fat arm64)
 - Engine: official Stockfish `sf_19` built for `arm64-apple-ios17.0` (device) and
   `arm64-apple-ios17.0-simulator`; net `nn-1a298aa575a0.nnue` (94 MiB,
   SHA-256 `1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2`) staged into
@@ -60,13 +60,13 @@ iOS Simulator destination exercising SFUCIClient start Ã¢ÂÂ bestmove Ã�
 - Export: `xcodebuild -exportArchive` rejected the generated ExportOptions.plist format in
   this toolchain, so the workflow's documented fallback ran: manual unsigned packaging
   (`Payload/Chess44Host.app` zipped to `Chess44Host.ipa`, 151 MB). **The IPA is unsigned**
-  (`CODE_SIGNING_ALLOWED=NO`) Ã¢ÂÂ sign with a personal certificate (AltStore/Sideloadly/Xcode
+  (`CODE_SIGNING_ALLOWED=NO`) ÃÂ¢ÃÂÃÂ sign with a personal certificate (AltStore/Sideloadly/Xcode
   personal team) before installing on a physical device.
 - IPA verified in CI after export: zip integrity OK, 6 entries / 188.7 MiB uncompressed:
   `Payload/Chess44Host.app/Chess44Host` (99,316,840 B), `.../nn-1a298aa575a0.nnue` (98,511,183 B,
   SHA-256 matches the staged net), `Info.plist`, `PkgInfo`.
 
-## Automated tests Ã¢ÂÂ 13/13 passed in iOS Simulator (iPhone 17 Pro, OS 26.5)
+## Automated tests ÃÂ¢ÃÂÃÂ 13/13 passed in iOS Simulator (iPhone 17 Pro, OS 26.5)
 
 Rules (`Chess44HostRulesTests`, 7 tests): perft startpos d3=8902, Kiwipete d2=2039,
 en-passant/pin position d3=2812, promotions/castling Position 4 d1=6/d2=264 (wiki values),
@@ -75,39 +75,39 @@ FEN round-trip + move application, fool's-mate checkmate, castling-through-check
 Engine (`Chess44HostEngineTests`, 6 tests, real embedded Stockfish 19 over UCI):
 start + legal bestmove from startpos; legal bestmove in a promotion position;
 `stopSearch` cancels cleanly and the next request is unaffected (stale bestmove drained);
-`terminate` Ã¢ÂÂ restart works; controller AI reply + AI-vs-AI chain advances Ã¢ÂÂ¥4 plies;
+`terminate` ÃÂ¢ÃÂÃÂ restart works; controller AI reply + AI-vs-AI chain advances ÃÂ¢ÃÂÃÂ¥4 plies;
 a move played while the engine is searched is never overwritten by the stale engine reply
 (position-changed guard).
 
 ## Defects found by the real toolchain during IPA bring-up (all fixed + pushed)
 
-1. `grep -m1` SIGPIPE under `pipefail` failed the symbol-check step Ã¢ÂÂ `|| true`.
-2. Swift: `var piece(at:)` invalid (vars take no parameters) Ã¢ÂÂ function.
-3. Swift: `await` inside `XCTAssertNil` autoclosure Ã¢ÂÂ hoisted to locals.
-4. XcodeGen 2.49: keys renamed Ã¢ÂÂ `info:` (not `infoPlist:`), resources via
+1. `grep -m1` SIGPIPE under `pipefail` failed the symbol-check step ÃÂ¢ÃÂÃÂ `|| true`.
+2. Swift: `var piece(at:)` invalid (vars take no parameters) ÃÂ¢ÃÂÃÂ function.
+3. Swift: `await` inside `XCTAssertNil` autoclosure ÃÂ¢ÃÂÃÂ hoisted to locals.
+4. XcodeGen 2.49: keys renamed ÃÂ¢ÃÂÃÂ `info:` (not `infoPlist:`), resources via
    `sources: [{path: App/Resources, type: group}]` + NNUE copy script phase.
-5. Test bug: perft Position 4 FEN string had an invalid piece letter Ã¢ÂÂ corrected to the
+5. Test bug: perft Position 4 FEN string had an invalid piece letter ÃÂ¢ÃÂÃÂ corrected to the
    Chess Programming Wiki FEN (perft 6/264/9467).
 6. **SFUCIClient.terminate() deadlock**: reader thread was joined before closing the
    parent's stdout-pipe write end, so it never saw EOF (`getline` blocked forever).
    Fixed close order in `SFUCIClient.mm`.
 7. Hosted-test hang: app auto-started its engine on launch, so two SFUCIClients fought
-   over the process stdio redirection Ã¢ÂÂ skip auto-start under XCTest.
+   over the process stdio redirection ÃÂ¢ÃÂÃÂ skip auto-start under XCTest.
 8. Two runs were cancelled before any runner was assigned (macOS pool provisioning);
    `rerun-failed-jobs` recovered them. Runner label remains `macos-latest`.
 
 ## Remaining limitations
 
-- Standalone clean-room host app only Ã¢ÂÂ not the original Chess.com application
+- Standalone clean-room host app only ÃÂ¢ÃÂÃÂ not the original Chess.com application
   (original project/sources unavailable from the IPA; nothing proprietary is included).
 - IPA is unsigned by construction (no signing identity on CI runners): requires personal
   signing to install on a physical device. Simulator launch/gameplay is verified via the
   hosted tests above; physical-device install, UI soak, and memory profiling are not run.
-- Stockfish is GPLv3 Ã¢ÂÂ see `STOCKFISH-NATIVE.md` before distributing the binary.
+- Stockfish is GPLv3 ÃÂ¢ÃÂÃÂ see `STOCKFISH-NATIVE.md` before distributing the binary.
 
 ---
 
-# Chess44 AI tweak dylib Ã¢ÂÂ VERIFIED BUILD on GitHub Actions macOS runner (2026-12-18)
+# Chess44 AI tweak dylib ÃÂ¢ÃÂÃÂ VERIFIED BUILD on GitHub Actions macOS runner (2026-12-18)
 
 - Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50432677289
   (attempt 1, head commit `62b7077`; artifact `Chess44Tweak-dylib`, 75.2 MB)
@@ -118,18 +118,18 @@ a move played while the engine is searched is never overwritten by the stale eng
 - Purpose: injected into a **locally decrypted, locally re-signed copy of the original
   Chess.com 4.10.44 IPA** (`Payload/Chess.app/Chess`) via `Tweak/inject.sh` (adds the dylib
   load command with `optool`). The tweak dylib contains no Chess.com code/assets, and no
-  modified Chess.com IPA is produced or distributed by this repo Ã¢ÂÂ injection is a local,
+  modified Chess.com IPA is produced or distributed by this repo ÃÂ¢ÃÂÃÂ injection is a local,
   personal-use step on the user's own copy.
 - Behavior: floating AI menu button inside Chess.com; bridges live
   `CHGame`/`CHBoardView` objects (dynamic selector calls from recovered metadata) to
   `StockfishAIController`; polls model FEN and notifies on change; clears allow-user flags
   for AI colors. Engine starts with a nil EvalFile path (default net embedded in
-  `libstockfish.a` via INCBIN) Ã¢ÂÂ verified by the new host-app test
+  `libstockfish.a` via INCBIN) ÃÂ¢ÃÂÃÂ verified by the new host-app test
   `testEngineStartWithEmbeddedNetNilPath` (14/14 tests pass in run 50432459104).
 - Offline-only guard (unchanged, by design): context is detected per game from the board's
   responder chain before any controller is created. Conformance to
-  `CHLiveChessClientDelegate` or live/daily/legacy controller classes Ã¢ÂÂ online Ã¢ÂÂ refused;
-  unknown context Ã¢ÂÂ refused. Only Analysis / Pass & Play / vs. Computer contexts activate.
+  `CHLiveChessClientDelegate` or live/daily/legacy controller classes ÃÂ¢ÃÂÃÂ online ÃÂ¢ÃÂÃÂ refused;
+  unknown context ÃÂ¢ÃÂÃÂ refused. Only Analysis / Pass & Play / vs. Computer contexts activate.
   Online live/daily and network-backed Coach sessions are therefore excluded: automated
   moves in any network-attributed session would misrepresent the account holder's play.
 - Not verified: runtime behavior inside the real Chess.com app on a device (no device with
@@ -137,11 +137,11 @@ a move played while the engine is searched is never overwritten by the stale eng
   engine/controller test suite in the simulator host app. Selector or char-basis mismatches
   inside the real app fail closed (move dropped, reason shown in the menu status line).
 - One compile fix during bring-up: `typeof(self)` is unavailable in ObjC++ under
-  `-std=c++17` here Ã¢ÂÂ explicit `CH44Manager *` locals.
+  `-std=c++17` here ÃÂ¢ÃÂÃÂ explicit `CH44Manager *` locals.
 
 ---
 
-# Tweak fixes: CI ad-hoc signing + scene-associated window Ã¢ÂÂ VERIFIED BUILD (2026-12-19)
+# Tweak fixes: CI ad-hoc signing + scene-associated window ÃÂ¢ÃÂÃÂ VERIFIED BUILD (2026-12-19)
 
 - Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50437987397
   (attempt 1, head commit `8725408`; artifact `Chess44Tweak-dylib` id 17289311157, 75.4 MB)
@@ -150,14 +150,14 @@ a move played while the engine is searched is never overwritten by the stale eng
   on-device signer (Security.framework) needs an existing `LC_CODE_SIGNATURE` slot.
   Fix: CI now ad-hoc signs (`codesign --force --sign - --timestamp=none`) after compiling.
   Verified in log: `codesign --verify` OK, `CodeDirectory v=20400 ... flags=0x2(adhoc)`.
-  Ad-hoc is only slot reservation Ã¢ÂÂ the final trust signature is applied on-device by
+  Ad-hoc is only slot reservation ÃÂ¢ÃÂÃÂ the final trust signature is applied on-device by
   LiveContainer (or the user's sideloading tool). Two failed attempts en route:
   `codesign_allocate` without `-a arm64 <size>` prints usage and exits; manual allocate
   with a guessed 4 MB size produced a malformed slot ("invalid or unsupported format for
   signature"). Plain `codesign -s -` allocates the correct size itself.
 - Bug 2 (device, LiveContainer): menu invisible, including fullscreen. Root cause: overlay
   window created via `initWithFrame:` (no `UIWindowScene`) and sized/positioned from
-  `UIScreen.mainScreen.bounds` Ã¢ÂÂ scene-based apps do not display sceneless windows, and
+  `UIScreen.mainScreen.bounds` ÃÂ¢ÃÂÃÂ scene-based apps do not display sceneless windows, and
   screen bounds misplace the button inside LiveContainer virtual/multitask windows.
   Fix (`Tweak/CH44Tweak.mm`): pick the foreground `UIWindowScene`, create the window with
   `initWithWindowScene:`, frame = `scene.coordinateSpace.bounds`; entry poll now waits for
@@ -169,7 +169,7 @@ a move played while the engine is searched is never overwritten by the stale eng
 
 ---
 
-# Tweak UX: touch passthrough + draggable menu Ã¢ÂÂ VERIFIED BUILD (2026-12-19)
+# Tweak UX: touch passthrough + draggable menu ÃÂ¢ÃÂÃÂ VERIFIED BUILD (2026-12-19)
 
 - Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50439200611
   (attempt 1, head commit `57af6fa`; artifact `Chess44Tweak-dylib` id 17288959046, 75.4 MB).
@@ -177,7 +177,7 @@ a move played while the engine is searched is never overwritten by the stale eng
 - Bug (device): taps reached only the menu; Chess.com underneath was unresponsive. Cause:
   `CH44OverlayView.hitTest` returns nil for empty areas, but `UIWindow`'s own hitTest then
   returns the window itself, swallowing the touch. Fix: `CH44PassthroughWindow` subclass
-  returns nil when the hit is the window or its root view Ã¢ÂÂ touches fall through to the
+  returns nil when the hit is the window or its root view ÃÂ¢ÃÂÃÂ touches fall through to the
   app except over the button/panel.
 - Drag: `UIPanGestureRecognizer` on the floating button and on the panel (`handleDrag:`,
   movement clamped to the root view bounds); a drag ending on the button suppresses the
@@ -186,12 +186,12 @@ a move played while the engine is searched is never overwritten by the stale eng
 
 ---
 
-# Tweak board discovery for coach/lesson screens Ã¢ÂÂ VERIFIED BUILD (2026-12-19)
+# Tweak board discovery for coach/lesson screens ÃÂ¢ÃÂÃÂ VERIFIED BUILD (2026-12-19)
 
 - Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50441066304
   (attempt 1, head commit `3ca12cc`; artifact `Chess44Tweak-dylib` id 17289394299, 75.4 MB).
 - Bug (device, screenshot): in a vs-Zach coach game the panel reported "No game board
-  found Ã¢ÂÂ open a game first." Cause: discovery only accepted the exact `CHBoardView`
+  found ÃÂ¢ÃÂÃÂ open a game first." Cause: discovery only accepted the exact `CHBoardView`
   class under a Normal window's `rootViewController.view`; coach/lesson boards and
   LiveContainer hosting do not match that shape. Game extraction also required
   `[board chessGame]` to be a `CHGame`.
@@ -210,7 +210,7 @@ a move played while the engine is searched is never overwritten by the stale eng
 
 ---
 
-# Tweak v3 diagnostics build Ã¢ÂÂ VERIFIED BUILD (2026-12-19)
+# Tweak v3 diagnostics build ÃÂ¢ÃÂÃÂ VERIFIED BUILD (2026-12-19)
 
 - Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50441633957
   (attempt 1, head commit `eb137b3`; artifact `Chess44Tweak-dylib` id 17290882609, 75.4 MB).
@@ -231,12 +231,12 @@ a move played while the engine is searched is never overwritten by the stale eng
 
 ---
 
-# Tweak v4: ivar-scan game resolution + class-name diagnostics Ã¢ÂÂ VERIFIED BUILD (2026-12-19)
+# Tweak v4: ivar-scan game resolution + class-name diagnostics ÃÂ¢ÃÂÃÂ VERIFIED BUILD (2026-12-19)
 
 - Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50442194273
   (attempt 1, head commit `4036ddf`; artifact `Chess44Tweak-dylib` id 17290658828, 75.4 MB).
 - v3 device diag (vs-Zach coach game): `w=3 views=827 exact=0 boardNamed=368
-  gameChains=0 gameVCs=0` Ã¢ÂÂ enumeration works (827 views), v3 binary loaded, but the
+  gameChains=0 gameVCs=0` ÃÂ¢ÃÂÃÂ enumeration works (827 views), v3 binary loaded, but the
   coach screen contains **no `CHBoardView`** and no `CHGame` reachable via accessors.
 - v4 resolution (`Tweak/CH44Tweak.mm`):
   - Ivar scan (`CH44GameFromIvars`): on the candidate board and on view controllers in
@@ -247,54 +247,54 @@ a move played while the engine is searched is never overwritten by the stale eng
     (board views forward these to their game).
   - Accessors expanded with `currentGame`/`delegate`/`dataSource`.
   - Status line now also lists top board-like and VC-like class names with counts
-    (`board: Ã¢ÂÂ¦`, `vc: Ã¢ÂÂ¦`); panel title reads v4.
+    (`board: ÃÂ¢ÃÂÃÂ¦`, `vc: ÃÂ¢ÃÂÃÂ¦`); panel title reads v4.
 - Next screenshot should either work (status becomes context + Ready/Thinking) or name
   the actual coach board/VC classes holding the game, pinpointing the linkage.
 
 ---
 
-# Tweak v5: ivar-scan crash fix Ã¢ÂÂ VERIFIED BUILD (2026-12-19)
+# Tweak v5: ivar-scan crash fix ÃÂ¢ÃÂÃÂ VERIFIED BUILD (2026-12-19)
 
 - Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50493846078
   (attempt 1, head commit `95a302e`; artifact `Chess44Tweak-dylib` id 17312430712, 75.4 MB).
 - Bug (device): entering a bot (vs-computer) board crashed instantly with the v4 build.
   Cause: the v4 ivar scan called `object_getIvar` on any ivar whose *name* contains
-  "game" Ã¢ÂÂ including primitive ivars (`BOOL _gameOver`, `int _gameMode`, Ã¢ÂÂ¦), which
+  "game" ÃÂ¢ÃÂÃÂ including primitive ivars (`BOOL _gameOver`, `int _gameMode`, ÃÂ¢ÃÂÃÂ¦), which
   return garbage pointers that crash on the next message send.
 - Fix (`Tweak/CH44Tweak.mm`): ivar scan only reads object-typed ivars
   (`type[0] == '@'`), with `@try/@catch` around value checks; the game-shaped facade
   fallback is restricted to `UIView` instances. Title/status read v5.
 - Device re-test pending (bot board entry + Zach coach board). If a crash persists,
   next suspects would be accessor side-effects in discovery (`delegate`/`dataSource`/
-  `model` getters) Ã¢ÂÂ remove those from the accessor list first.
+  `model` getters) ÃÂ¢ÃÂÃÂ remove those from the accessor list first.
 
 ---
 
-# Tweak v6: SwiftUI PlayBot board diagnostics Ã¢ÂÂ VERIFIED BUILD (2026-12-19)
+# Tweak v6: SwiftUI PlayBot board diagnostics ÃÂ¢ÃÂÃÂ VERIFIED BUILD (2026-12-19)
 
 - Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50494681333
   (attempt 1, head commit `cc35cae`; artifact `Chess44Tweak-dylib` id 17312800511, 75.4 MB).
-- v5 device diag (bot board, no crash Ã¢ÂÂ v5 fix confirmed): `w=3 views=827 exact=0
+- v5 device diag (bot board, no crash ÃÂ¢ÃÂÃÂ v5 fix confirmed): `w=3 views=827 exact=0
   boardNamed=367 gameChains=0 gameVCs=0`; board classes are SwiftUI-era UIKit views
-  (`SwiftChessBoard.BoardOverlayAnimatingSquare`ÃÂ128, `.DestinationView`ÃÂ128,
-  `.SquareView`ÃÂ64, `.PieceView`ÃÂ32, `.BoardCoordinatesView`ÃÂ2,
-  `.PieceDragOrMoveView`ÃÂ2) hosted by `PlayBot.PlayBotScreenHostingController`.
+  (`SwiftChessBoard.BoardOverlayAnimatingSquare`ÃÂÃÂ128, `.DestinationView`ÃÂÃÂ128,
+  `.SquareView`ÃÂÃÂ64, `.PieceView`ÃÂÃÂ32, `.BoardCoordinatesView`ÃÂÃÂ2,
+  `.PieceDragOrMoveView`ÃÂÃÂ2) hosted by `PlayBot.PlayBotScreenHostingController`.
   The game lives in Swift/SwiftUI state, unreachable via ObjC accessors/ivars tried.
 - v6 diagnostics (`CH44BuildExtraDiag`): dumps the hosting controller's ivars
   (name:type), keyword-filtered method names from the VC and board-holder classes
   (game/fen/move/position/board/play/square/piece), and the board holder class,
-  appended to the status line. Panel height 340Ã¢ÂÂ400, status label taller. Title v6.
+  appended to the status line. Panel height 340ÃÂ¢ÃÂÃÂ400, status label taller. Title v6.
 - Next screenshot names the Swift linkage (ivar/method/holder), enabling a targeted
   v7 bridge instead of blind discovery.
 
 ---
 
-# Tweak menu redesign: liquid glass + morph animations Ã¢ÂÂ VERIFIED BUILD (2026-12-19)
+# Tweak menu redesign: liquid glass + morph animations ÃÂ¢ÃÂÃÂ VERIFIED BUILD (2026-12-19)
 
 - Run: https://github.com/z44hh8wjsn-dev/chess44-native-reconstruction/actions/runs/50495885253
   (attempt 1, head commit `8471dbc` incl. link fix; artifact `Chess44Tweak-dylib`
   id 17312454160, 75.4 MB).
-- Redesign (`Tweak/CH44Tweak.mm`): Apple-grey liquid-glass menu Ã¢ÂÂ
+- Redesign (`Tweak/CH44Tweak.mm`): Apple-grey liquid-glass menu ÃÂ¢ÃÂÃÂ
   panel is a `systemUltraThinMaterial` blur card with grey wash, diagonal sheen
   gradient, 0.5pt white hairline border, 28pt corner radius and soft shadow on a
   clipped inner container; grouped rows with hairline separators, semibold grey
@@ -303,7 +303,7 @@ a move played while the engine is searched is never overwritten by the stale eng
   `UISegmentedControl`: capsule track, white pill slides between segments with a
   spring (`setSelectedIndex:animated:`).
 - Morph animations: tapping the button springs the panel out of the button
-  (scale 0.82Ã¢ÂÂ1 + fade, 0.55s spring damping 0.82) settling at its rest/dragged
+  (scale 0.82ÃÂ¢ÃÂÃÂ1 + fade, 0.55s spring damping 0.82) settling at its rest/dragged
   center while the button shrinks/fades to 45% (still tappable to close);
   closing shrinks back into the button (0.32s ease-in). Button press springs
   (0.88 scale on touch-down, spring release on up/drag-end). Panel rest center
@@ -318,33 +318,33 @@ a move played while the engine is searched is never overwritten by the stale eng
   CGPointZero/CAGradientLayer undefined symbols).
 
 
-## Tweak v7 comprehensive SwiftUI/PlayBot bridge Ã¢ÂÂ SUCCESS (run 50497201442)
+## Tweak v7 comprehensive SwiftUI/PlayBot bridge ÃÂ¢ÃÂÃÂ SUCCESS (run 50497201442)
 - First v7 attempt (commit c19eb19, run 50497009639) failed to compile: NSMethodSignature argumentTypeAtIndex: is not exposed in the iOS SDK; replaced with runtime method_copyArgumentType probes (commit e5a41aa).
 - Run 50497201442 SUCCESS. Artifact Chess44Tweak-dylib id 17313681003 (79,054,118 bytes). Verify: Mach-O 64-bit dylib arm64, @rpath/Chess44Tweak.dylib, adhoc signature OK (CodeDirectory v20400 flags 0x2 adhoc).
 - v7 changes: depth-2 game resolution through hosting-controller viewModel (accessors -> object ivars -> FEN facades, all FEN-shape validated, @-typed ivar guard); signature-checked FEN/legal-move/UCI-apply adapter for Swift-era boards (method_copyArgumentType verified argument types before every call); PlayBot screens classified offline (full-chain live scan still first); vm:/via: diagnostics; taller panel. Title shows "Chess44 AI v7".
-- Device test pending: delete old dylib copies, import artifact 17313681003, Sign, Tweak Folder, bot/Zach board Ã¢ÂÂ expect no crash, status "Bot game (offline)" -> Ready, engine reply applied on the Swift board. Offline-only guard unchanged.
+- Device test pending: delete old dylib copies, import artifact 17313681003, Sign, Tweak Folder, bot/Zach board ÃÂ¢ÃÂÃÂ expect no crash, status "Bot game (offline)" -> Ready, engine reply applied on the Swift board. Offline-only guard unchanged.
 
 
-## Tweak v8 Ã¢ÂÂ Swift ivar encoding fix Ã¢ÂÂ SUCCESS (run 50498103756)
+## Tweak v8 ÃÂ¢ÃÂÃÂ Swift ivar encoding fix ÃÂ¢ÃÂÃÂ SUCCESS (run 50498103756)
 - v7 on device: still "game model unavailable", no vm: line. Root cause: Swift object ivars use mangled type names without '@' prefix, so the '@'-only ivar guard skipped the PlayBot viewModel (and all Swift ivars).
 - v8: CH44IvarIsObjectEncoded recognises Swift mangled encodings while still excluding single-char primitive encodings (the v4 crash class); KVC viewModel lookup; deep-scan of representative square/piece/hosting objects; sq:/pc:/hv: diagnostics. Title "Chess44 AI v8".
 - Run 50498103756 SUCCESS, commit 5eab76b. Artifact Chess44Tweak-dylib id 17313995860 (79,054,181 bytes), adhoc signature OK, Mach-O arm64. Device test pending.
 
 
-## Tweak v9 Ã¢ÂÂ position reconstruction from square labels Ã¢ÂÂ SUCCESS (run 50499712737)
-- Discovery (device diag): SwiftChessBoard SquareView accessibilityLabel reads e.g. "Black Rook h8" Ã¢ÂÂ full position observable without the opaque Swift game object.
+## Tweak v9 ÃÂ¢ÃÂÃÂ position reconstruction from square labels ÃÂ¢ÃÂÃÂ SUCCESS (run 50499712737)
+- Discovery (device diag): SwiftChessBoard SquareView accessibilityLabel reads e.g. "Black Rook h8" ÃÂ¢ÃÂÃÂ full position observable without the opaque Swift game object.
 - v9: CH44ReconstructedModel rebuilds FEN from the 64 square labels every poll (side-to-move/en-passant/clocks by board diffing; castling inferred from king/rook home squares; tracker reseeds on initial position); local legal-move generator; moves applied by synthetic square taps (UITouch/UIEvent via window event dispatch, gesture-recognizer fallback, anti-loop rate limit). Offline-only guard unchanged.
 - Commits 3efce68 (v9) + 8778af0 (audit fixes). Run 50499712737 SUCCESS. Artifact Chess44Tweak-dylib id 17314342890 (79,068,547 bytes), adhoc signature OK, Mach-O arm64, no compile errors/warnings. Device test pending.
 
 
-## Universal Mod Menu dylib Ã¢ÂÂ SUCCESS (run 50581837125, commit 1023e0080a11d2a9495b5f22fa6e4c60f772a1fc)
+## Universal Mod Menu dylib ÃÂ¢ÃÂÃÂ SUCCESS (run 50581837125, commit 1023e0080a11d2a9495b5f22fa6e4c60f772a1fc)
 - Artifact: UniversalModMenu-dylib id 17346964718 (97,435 B), ad-hoc signed, arm64 iOS 17.0.
 - In-process iOSGod/GameGuardian-style value scanner: search I8/I16/I32/I64/F32/F64, refine Same/More/Less/Changed, Set / Set All / Freeze / Restore, live results list, background scan with progress+cancel. Liquid Glass UI, morph open/close, custom gold flower-of-life floating icon.
-- Region enumeration resolves vm_region_recurse_64 at runtime via dlsym (vm_region_64 BASIC_INFO fallback); iOS 26 SDK object_name out-param handled. No third-party code; hotd0g (file sandbox escape) evaluated and not used Ã¢ÂÂ unnecessary in-process.
+- Region enumeration resolves vm_region_recurse_64 at runtime via dlsym (vm_region_64 BASIC_INFO fallback); iOS 26 SDK object_name out-param handled. No third-party code; hotd0g (file sandbox escape) evaluated and not used ÃÂ¢ÃÂÃÂ unnecessary in-process.
 - Limits: local plain numeric values only; online/server-tracked/encrypted values will not stick. Device runtime test pending user report.
 
 
-## Chess44 tweak v10 probe Ã¢ÂÂ SUCCESS (run 50601572315, commit 257577398728deac40a923a31dde3dc856678114)
+## Chess44 tweak v10 probe ÃÂ¢ÃÂÃÂ SUCCESS (run 50601572315, commit 257577398728deac40a923a31dde3dc856678114)
 - Artifact: Chess44Tweak-dylib id 17356390458 (79,071,411 B), ad-hoc signed, arm64. First attempt ada35c188 failed: ARC cast disallowed (fixed with __bridge void*).
 - Based on ipsw class-dump headers for 4.10.44 (user-supplied Decompiler.com zip): SwiftChessBoard.ChessBoard.currentGameState (ChessBoardGameState.position = Chess_V1_Position{pieces, activeColor, castlingRights, halfmoveClock, fullmoveNumber, enPassant}) is the live FEN source; PlayBotViewModel.{chessboard,currentGameData,gameController}; EngineController.ChessGameController.{initialFen,currentNode}. Protocol method names stripped in listing, so v10 keeps v9 behavior (SquareView a11y recon + synthetic taps) and adds a read-only probe: ivar offsets + bounded hex dumps (cgs 128B, isFlipped, lastMoveMade 32B, vm gameController raw 32B not dereferenced, currentGameData 64B) surfaced as 'probe:' lines in diag and Ready status.
 - Next: user device test on bot board initial position + after a move; decode Swift struct layout from probe hex offline; v11 reads real FEN from position. Offline-only guard unchanged.
@@ -354,3 +354,6 @@ Commit f2e77a67ae316754f9c9e77a48b8060d512bd065. Build-tweak run 50603195055 SUC
 
 ## Chess44 v12 2026-12-20: gold icon fix + hit-test taps
 Commits 3375d8b (v12), 8046106 (evSel fix), 9a1d857 (ARC __bridge fix), 8cbe68a (UIEvent cast fix). Build-tweak run 50607134224 SUCCESS, artifact Chess44Tweak-dylib id 17358168380 (79,126,331 B, ad-hoc signed arm64, expires 2027-03-20). Changes vs v11 (device screenshot: green button/no icon, tapDiag sel=0 moved=0): float button icon is now a UIImageView subview (Universal pattern) instead of UIButton imageView, with icon:<size> status diag; synthetic taps hit-test the square window-centre and attach the touch to the hit view (PieceView) at hit-view coords; recognizer-direct walk deepened 7->20 levels with real _state ivar writes; fallbacks staged and gated on square actually becoming selected (no more blind multi-method toggling); apply returns YES while taps are in flight; tapDiag now reports hit class, recognizer count, working method, sel, moved. Device test pending. Note: failed-run compiler diagnostics are readable via the tweak-build-logs artifact (if: always()).
+
+## Chess44 v13 2026-12-20: tap stage diagnostics + harder tap paths
+Commit ec7494d703ffae8c94ab98b32da109756b8bcf81. Build-tweak run 50608919739 SUCCESS (queued ~8 min for macOS runner), artifact Chess44Tweak-dylib id 17359292308 (79,126,619 B, expires 2027-03-20). Context: v12 device video (IMG from ScreenRecording_12-20-2026_16-08-45_1.mp4, user accidentally moved e2e4 manually) showed icon:256x256 (icon FIXED) but tapDiag hit=- gr=16 meth=3 sel=0 moved=0: synthetic tap never created (likely targetView.window nil in LiveContainer or missing private selector), recognizer targets never invoked, accessibilityActivate declined. v13: CH44SyntheticTapHitTest reports stage (1=no window/fallback key-window, 2=no initAtPoint incl _initAtPoint alt, 3=no setPhase, 4=no UIEvent init, 5=touch nil, 6=exception, 0=ok) and sends via key window/sharedApplication fallback; recognizer walk also tries setState: selector and _sendActions, counting invoked targets (tg=); accessibilityActivate walks up superviews; tapDiag now stg/hit/gr/tg/meth/sel/moved. Device test pending.
