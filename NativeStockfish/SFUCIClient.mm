@@ -52,6 +52,7 @@ NSString *const SFUCIClientErrorDomain = @"SFUCIClientErrorDomain";
         _hashMB = 16;
         _depth = 0;
         _movetimeMs = 1000;
+        _multipv = 1;
     }
     return self;
 }
@@ -101,9 +102,13 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
     BOOL _drainNextBestmove;     // swallow one stale bestmove after stop/timeout
     NSUInteger _searchGeneration;
     SFBestMoveCompletion _pendingCompletion; // copied block, nil when idle
+    SFAnalysisCompletion _pendingAnalysisCompletion; // non-nil for analysis requests
+    NSMutableDictionary<NSNumber *, NSDictionary *> *_candidatesByMultipv; // guarded by _cond
     dispatch_queue_t _pendingQueue;
     NSString *_startEvalFilePath;
 }
+- (void)recordInfoLine:(NSString *)t;
+- (NSArray<NSDictionary *> *)snapshotCandidatesLocked;
 @end
 
 @implementation SFUCIClient
@@ -160,6 +165,7 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
     _engineStdinReadFd = inPipe[0];
     _engineStdoutWriteFd = outPipe[1];
     _started = YES;
+    _candidatesByMultipv = [NSMutableDictionary dictionary];
     [_cond unlock];
 
     // Reader thread: engine stdout -> handleEngineLine:
@@ -217,8 +223,10 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
     if (_terminated || !_started) { [_cond unlock]; return; }
     _terminated = YES;
     SFBestMoveCompletion pending = _pendingCompletion;
+    SFAnalysisCompletion pendingAnalysis = _pendingAnalysisCompletion;
     dispatch_queue_t q = _pendingQueue;
     _pendingCompletion = nil;
+    _pendingAnalysisCompletion = nil;
     _searchActive = NO;
     int cmdFd = _cmdWriteFd;
     [_cond broadcast];
@@ -227,6 +235,10 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
     if (pending) {
         NSError *e = [self errorWithCode:SFUCIClientErrorCancelled description:@"client terminated"];
         dispatch_async(q, ^{ pending(nil, nil, e); });
+    }
+    if (pendingAnalysis) {
+        NSError *e = [self errorWithCode:SFUCIClientErrorCancelled description:@"client terminated"];
+        dispatch_async(q, ^{ pendingAnalysis(nil, @[], e); });
     }
     if (cmdFd >= 0) {
         [self sendCommand:@"stop"];   // let any search wind down before quit
@@ -283,6 +295,68 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
     _drainNextBestmove = NO;
     NSUInteger generation = ++_searchGeneration;
     _pendingCompletion = [done copy];
+    _pendingAnalysisCompletion = nil;
+    if (!_candidatesByMultipv) _candidatesByMultipv = [NSMutableDictionary dictionary];
+    [_candidatesByMultipv removeAllObjects];
+    _pendingQueue = dispatch_get_main_queue();
+    [_cond unlock];
+
+    [self sendOptions:options];
+    if (newGame) [self sendCommand:@"ucinewgame"];
+    [self sendCommand:[NSString stringWithFormat:@"position fen %@", fen]];
+    if (options.depth > 0) {
+        [self sendCommand:[NSString stringWithFormat:@"go depth %ld", (long)options.depth]];
+    } else {
+        [self sendCommand:[NSString stringWithFormat:@"go movetime %ld", (long)MAX(1, options.movetimeMs)]];
+    }
+
+    if (timeoutSeconds > 0) {
+        __weak SFUCIClient *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutSeconds * NSEC_PER_SEC)),
+                       dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            SFUCIClient *s = weakSelf;
+            if (!s) return;
+            [s failPendingIfGeneration:generation
+                                 error:[s errorWithCode:SFUCIClientErrorTimeout description:@"search timed out"]
+                                  drain:YES sendStop:YES];
+        });
+    }
+}
+
+- (void)requestAnalysisForFEN:(NSString *)fen
+                      options:(SFUCIOptions *)options
+                      newGame:(BOOL)newGame
+               timeoutSeconds:(NSTimeInterval)timeoutSeconds
+                   completion:(SFAnalysisCompletion)completion {
+    SFAnalysisCompletion doneA = completion ?: ^(NSString *b, NSArray *c, NSError *e) {};
+    if (fen.length == 0 || ![fen containsString:@"/"] || ![fen containsString:@" "]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            doneA(nil, @[], [self errorWithCode:SFUCIClientErrorInvalidFEN description:@"FEN failed sanity check"]);
+        });
+        return;
+    }
+    [_cond lock];
+    if (!_started || _terminated) {
+        [_cond unlock];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            doneA(nil, @[], [self errorWithCode:SFUCIClientErrorNotStarted description:@"call startWithEvalFilePath:completion: first"]);
+        });
+        return;
+    }
+    if (_searchActive) {
+        [_cond unlock];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            doneA(nil, @[], [self errorWithCode:SFUCIClientErrorEngineBusy description:@"a search is already in flight"]);
+        });
+        return;
+    }
+    _searchActive = YES;
+    _drainNextBestmove = NO;
+    NSUInteger generation = ++_searchGeneration;
+    _pendingCompletion = nil;
+    _pendingAnalysisCompletion = [doneA copy];
+    if (!_candidatesByMultipv) _candidatesByMultipv = [NSMutableDictionary dictionary];
+    [_candidatesByMultipv removeAllObjects];
     _pendingQueue = dispatch_get_main_queue();
     [_cond unlock];
 
@@ -343,7 +417,7 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
     if (!options) options = [[SFUCIOptions alloc] init];
     [self sendCommand:[NSString stringWithFormat:@"setoption name Threads value %ld", (long)MAX(1, options.threads)]];
     [self sendCommand:[NSString stringWithFormat:@"setoption name Hash value %ld", (long)MAX(1, options.hashMB)]];
-    [self sendCommand:@"setoption name MultiPV value 1"];
+    [self sendCommand:[NSString stringWithFormat:@"setoption name MultiPV value %ld", (long)MAX(1, options.multipv)]];
     [self sendCommand:@"setoption name UCI_AnalyseMode value false"];
     if (options.limitStrength) {
         [self sendCommand:@"setoption name UCI_LimitStrength value true"];
@@ -377,12 +451,23 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
             return;
         }
         SFBestMoveCompletion pending = _pendingCompletion;
+        SFAnalysisCompletion pendingAnalysis = _pendingAnalysisCompletion;
         dispatch_queue_t q = _pendingQueue;
         _pendingCompletion = nil;
+        _pendingAnalysisCompletion = nil;
         _searchActive = NO;
+        NSArray<NSDictionary *> *candidates = [self snapshotCandidatesLocked];
+        [_candidatesByMultipv removeAllObjects];
         [_cond unlock];
 
-        if (pending) {
+        if (pendingAnalysis) {
+            if (best.length > 0 && ![best isEqualToString:@"(none)"]) {
+                dispatch_async(q, ^{ pendingAnalysis(best, candidates, nil); });
+            } else {
+                NSError *e = [self errorWithCode:SFUCIClientErrorEngineDied description:@"engine returned no move (mate/stalemate position?)"];
+                dispatch_async(q, ^{ pendingAnalysis(nil, candidates, e); });
+            }
+        } else if (pending) {
             if (best.length > 0 && ![best isEqualToString:@"(none)"]) {
                 dispatch_async(q, ^{ pending(best, ponder, nil); });
             } else {
@@ -392,22 +477,82 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
         }
         return;
     }
-    // `info ...` lines and everything else: intentionally ignored by this
-    // client (MultiPV is fixed to 1; the controller needs only the bestmove).
+    if ([t hasPrefix:@"info "] && [t containsString:@" multipv "] && [t containsString:@" score "] && [t containsString:@" pv "]) {
+        [self recordInfoLine:t];
+        return;
+    }
+    // everything else: intentionally ignored by this client.
+}
+
+// Parse one `info depth D multipv N ... score cp|mate V ... pv moves...` line
+// into the per-rank candidate table (highest depth wins per rank). Bounded
+// (lowerbound/upperbound) lines are skipped — their scores are not exact.
+- (void)recordInfoLine:(NSString *)t {
+    if ([t containsString:@"lowerbound"] || [t containsString:@"upperbound"]) return;
+    NSArray<NSString *> *tok = [t componentsSeparatedByString:@" "];
+    NSInteger depth = 0, rank = 0, scoreCp = 0, mate = 0;
+    BOOL isMate = NO, sawScore = NO;
+    NSString *firstMove = nil;
+    NSMutableArray<NSString *> *pv = [NSMutableArray array];
+    for (NSUInteger i = 0; i < tok.count; i++) {
+        NSString *w = tok[i];
+        if ([w isEqualToString:@"depth"] && i + 1 < tok.count) depth = [tok[i + 1] integerValue];
+        else if ([w isEqualToString:@"multipv"] && i + 1 < tok.count) rank = [tok[i + 1] integerValue];
+        else if ([w isEqualToString:@"score"] && i + 2 < tok.count) {
+            sawScore = YES;
+            if ([tok[i + 1] isEqualToString:@"mate"]) { isMate = YES; mate = [tok[i + 2] integerValue]; }
+            else scoreCp = [tok[i + 2] integerValue];
+        } else if ([w isEqualToString:@"pv"]) {
+            for (NSUInteger j = i + 1; j < tok.count; j++) {
+                if (tok[j].length) [pv addObject:tok[j]];
+            }
+            break;
+        }
+    }
+    if (rank < 1 || !sawScore || pv.count == 0) return;
+    firstMove = pv[0];
+    NSInteger normCp = isMate ? (mate > 0 ? 30000 - mate * 100 : (mate < 0 ? -30000 + (-mate) * 100 : 0)) : scoreCp;
+    NSDictionary *cand = @{ @"move": firstMove,
+                            @"multipv": @(rank),
+                            @"depth": @(depth),
+                            @"scoreCp": @(isMate ? 0 : scoreCp),
+                            @"mate": @(isMate ? mate : 0),
+                            @"normCp": @(normCp),
+                            @"pv": [pv componentsJoinedByString:@" "] };
+    [_cond lock];
+    if (!_candidatesByMultipv) _candidatesByMultipv = [NSMutableDictionary dictionary];
+    NSDictionary *prev = _candidatesByMultipv[@(rank)];
+    if (!prev || depth >= [prev[@"depth"] integerValue]) _candidatesByMultipv[@(rank)] = cand;
+    [_cond unlock];
+}
+
+// Candidates sorted best-first by MultiPV rank. Call with _cond HELD.
+- (NSArray<NSDictionary *> *)snapshotCandidatesLocked {
+    if (!_candidatesByMultipv.count) return @[];
+    NSArray<NSNumber *> *ranks = [[_candidatesByMultipv allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:ranks.count];
+    for (NSNumber *r in ranks) [out addObject:_candidatesByMultipv[r]];
+    return [out copy];
 }
 
 - (void)handleEngineEOF {
     [_cond lock];
     _engineDied = YES;
     SFBestMoveCompletion pending = _pendingCompletion;
+    SFAnalysisCompletion pendingAnalysis = _pendingAnalysisCompletion;
     dispatch_queue_t q = _pendingQueue;
     _pendingCompletion = nil;
+    _pendingAnalysisCompletion = nil;
     _searchActive = NO;
     [_cond broadcast];
     [_cond unlock];
     if (pending) {
         NSError *e = [self errorWithCode:SFUCIClientErrorEngineDied description:@"engine output stream closed"];
         dispatch_async(q, ^{ pending(nil, nil, e); });
+    }
+    if (pendingAnalysis) {
+        NSError *e = [self errorWithCode:SFUCIClientErrorEngineDied description:@"engine output stream closed"];
+        dispatch_async(q, ^{ pendingAnalysis(nil, @[], e); });
     }
 }
 
@@ -418,13 +563,17 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
     [_cond lock];
     if (!_searchActive || _searchGeneration != generation) { [_cond unlock]; return; }
     SFBestMoveCompletion pending = _pendingCompletion;
+    SFAnalysisCompletion pendingAnalysis = _pendingAnalysisCompletion;
     dispatch_queue_t q = _pendingQueue;
     _pendingCompletion = nil;
+    _pendingAnalysisCompletion = nil;
     _searchActive = NO;
     if (drain) _drainNextBestmove = YES;
+    [_candidatesByMultipv removeAllObjects];
     [_cond unlock];
     if (sendStop) [self sendCommand:@"stop"];
     if (pending) dispatch_async(q, ^{ pending(nil, nil, error); });
+    if (pendingAnalysis) dispatch_async(q, ^{ pendingAnalysis(nil, @[], error); });
 }
 
 - (BOOL)waitForFlag:(BOOL (^)(void))predicate timeout:(NSTimeInterval)timeout {

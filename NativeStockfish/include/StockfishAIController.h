@@ -154,6 +154,15 @@ typedef NS_OPTIONS(NSInteger, SFColorOptions) {
 - (void)analyzeCurrentPositionWithMovetimeMs:(NSInteger)movetimeMs
                                   completion:(void (^)(NSString *_Nullable bestmoveUCI, NSError *_Nullable error))completion;
 
+/// Brilliant-hunt analysis: like the plain hint analysis but requests
+/// `multipv` ranked candidate moves WITH scores (see SFAnalysisCompletion
+/// in SFUCIClient.h for candidate keys), so the caller can pick a sound
+/// sacrifice that is best/nearly-best. Candidates filtered to legal moves
+/// when the model provides them. Same guards and busy error.
+- (void)analyzeCurrentPositionWithMultipv:(NSInteger)multipv
+                              movetimeMs:(NSInteger)movetimeMs
+                              completion:(void (^)(NSString *_Nullable bestmoveUCI, NSArray<NSDictionary<NSString *, id> *> *_Nullable candidates, NSError *_Nullable error))completion;
+
 /// Abandon a pending hint analysis (late reply dropped); gameplay/plain
 /// searches already in flight are left running.
 - (void)cancelAnalysis;

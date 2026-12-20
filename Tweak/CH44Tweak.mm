@@ -26,6 +26,7 @@
 #import <string.h>
 #import <ctype.h>
 #import <stdlib.h>
+#import <limits.h>
 
 #import "SFUCIClient.h"
 #import "StockfishAIController.h"
@@ -480,6 +481,70 @@ static NSArray<NSString *> *CH44GenLegalMovesLAN(const char b[64], BOOL white, i
     return [out copy];
 }
 
+// --- Helpers for threat pairs / brilliant classification (v18) ---
+static int CH44PieceValueCp(char p) {
+    switch (toupper((unsigned char)p)) {
+        case 'P': return 100;
+        case 'N': return 320;
+        case 'B': return 330;
+        case 'R': return 500;
+        case 'Q': return 950;
+        default: return 0; // king / empty / unknown
+    }
+}
+
+static int CH44MaterialWhiteCp(const char b[64]) {
+    int s = 0;
+    for (int i = 0; i < 64; i++) {
+        char c = b[i];
+        if (c == '.') continue;
+        int v = CH44PieceValueCp(c);
+        s += isupper((unsigned char)c) ? v : -v;
+    }
+    return s;
+}
+
+static int CH44MoverMaterialCp(const char b[64], BOOL moverWhite) {
+    int w = CH44MaterialWhiteCp(b);
+    return moverWhite ? w : -w;
+}
+
+static int CH44CastlingMaskForBoard(const char b[64]) {
+    int m = 0;
+    if (b[4] == 'K') { if (b[7] == 'R') m |= 1; if (b[0] == 'R') m |= 2; }
+    if (b[60] == 'k') { if (b[63] == 'r') m |= 4; if (b[56] == 'r') m |= 8; }
+    return m;
+}
+
+static int CH44NextEpIndex(int from, int to, char piece) {
+    if (toupper((unsigned char)piece) == 'P' && abs(to / 8 - from / 8) == 2) {
+        return (from % 8) + (((from / 8) + (to / 8)) / 2) * 8;
+    }
+    return -1;
+}
+
+// Build a CH44Move from a UCI string on an arbitrary board (EP/castle flags
+// inferred from the piece + squares, mirroring the generator's conventions).
+static BOOL CH44MoveFromUCIOnBoard(const char b[64], NSString *uci, int epIdx, CH44Move *out) {
+    if (![uci isKindOfClass:[NSString class]] || uci.length < 4 || uci.length > 5) return NO;
+    int sf = [uci characterAtIndex:0] - 'a', sr = [uci characterAtIndex:1] - '1';
+    int df = [uci characterAtIndex:2] - 'a', dr = [uci characterAtIndex:3] - '1';
+    if (sf < 0 || sf > 7 || sr < 0 || sr > 7 || df < 0 || df > 7 || dr < 0 || dr > 7) return NO;
+    int from = sr * 8 + sf, to = dr * 8 + df;
+    char piece = b[from];
+    if (piece == '.') return NO;
+    memset(out, 0, sizeof(*out));
+    out->from = from;
+    out->to = to;
+    out->promo = uci.length > 4 ? [uci characterAtIndex:4] : 0;
+    if (toupper((unsigned char)piece) == 'P' && to == epIdx && b[to] == '.' && sf != df) out->isEP = YES;
+    if (toupper((unsigned char)piece) == 'K') {
+        if (df == 6 && sf == 4) out->castleK = YES;
+        else if (df == 2 && sf == 4) out->castleQ = YES;
+    }
+    return YES;
+}
+
 // Parse a square accessibility label. Device format: "Black Rook h8";
 // empty squares carry no piece word (e.g. "Empty e4" or just "e4").
 // Returns YES when a square token was found; pieceOut is 0 for empty.
@@ -734,6 +799,8 @@ static BOOL CH44TapSquare(UIView *v) {
 - (NSString *)hintDetailForUCI:(NSString *)uci;
 - (char)pieceAtSquareIndex:(int)idx;
 - (NSArray<NSNumber *> *)threatenedSquares;
+- (NSArray<NSArray<NSNumber *> *> *)threatCapturePairs;
+- (NSDictionary *)brilliantInfoForUCI:(NSString *)uci;
 - (NSString *)opponentMateThreatUCI;
 - (BOOL)applyUCIMove:(NSString *)uci;
 @end
@@ -986,6 +1053,137 @@ static BOOL CH44ParseUCI5(NSString *uci, int *fromOut, int *toOut, char *promoOu
         if (victim != '.' && (((BOOL)isupper((unsigned char)victim)) == white)) [set addObject:@(to)];
     }
     return [[set allObjects] sortedArrayUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b2) { return [a compare:b2]; }];
+}
+
+// Attacker->victim capture pairs for the side to move's threatened pieces:
+// every opponent legal capture of a friendly piece as @[@(from), @(victimSq)]
+// (EP captures point at the captured pawn's square). Sorted by victim value
+// descending, then attacker value ascending, so the arrow cap keeps the
+// juiciest threats (several attackers may target the same victim).
+- (NSArray<NSArray<NSNumber *> *> *)threatCapturePairs {
+    if (!_boardReady) return @[];
+    (void)[self currentFEN];
+    char b[64];
+    memcpy(b, _boardStr.UTF8String, 64);
+    BOOL white = _sideToMove == 'w';
+    NSArray<NSString *> *oppMoves = CH44GenLegalMovesLAN(b, !white, [self castlingMask], _epIdx);
+    NSMutableArray<NSArray<NSNumber *> *> *pairs = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
+    for (NSString *uci in oppMoves) {
+        int from = 0, to = 0; char promo = 0;
+        if (!CH44ParseUCI5(uci, &from, &to, &promo)) continue;
+        char victimSqPiece = b[to];
+        int victimSq = to;
+        char atk = b[from];
+        if (victimSqPiece == '.' && toupper((unsigned char)atk) == 'P' && to == _epIdx && (from % 8) != (to % 8)) {
+            victimSq = (from / 8) * 8 + (to % 8); // EP: the pawn being captured
+            victimSqPiece = b[victimSq];
+        }
+        if (victimSqPiece == '.' || ((BOOL)isupper((unsigned char)victimSqPiece)) != white) continue;
+        NSNumber *key = @(from * 64 + victimSq);
+        if ([seen containsObject:key]) continue;
+        [seen addObject:key];
+        [pairs addObject:@[@(from), @(victimSq)]];
+    }
+    [pairs sortUsingComparator:^NSComparisonResult(NSArray<NSNumber *> *a, NSArray<NSNumber *> *b2) {
+        int va = CH44PieceValueCp(b[[a[1] intValue]]), vb = CH44PieceValueCp(b[[b2[1] intValue]]);
+        if (va != vb) return va > vb ? NSOrderedAscending : NSOrderedDescending;
+        int aa = CH44PieceValueCp(b[[a[0] intValue]]), ab = CH44PieceValueCp(b[[b2[0] intValue]]);
+        if (aa != ab) return aa < ab ? NSOrderedAscending : NSOrderedDescending;
+        return [a[0] compare:b2[0]];
+    }];
+    return [pairs copy];
+}
+
+// Brilliant-move classification for one candidate UCI move (v18), following
+// Chess.com's current definition: a *good piece sacrifice* — the move lets
+// the opponent capture material yet (per the engine score, judged by the
+// caller) the position stays good. Local check only: after our move, the
+// opponent has a legal capture (of the moved piece, or of a piece the moved
+// piece was defending) whose best sequence (capture + our best recapture,
+// 1 exchange) still leaves the mover down >= 80cp of material. Also flags
+// counter-intuitive underpromotions (promo != queen), the classic non-
+// sacrifice !!. Returns nil when neither applies; otherwise a dictionary:
+//   sacrifice (BOOL), underpromotion (BOOL), netCp (NSNumber, mover material
+//   change after the exchange above; <= -80 for a sacrifice), offeredCp.
+- (NSDictionary *)brilliantInfoForUCI:(NSString *)uci {
+    int from = 0, to = 0; char promo = 0;
+    if (!_boardReady || !CH44ParseUCI5(uci, &from, &to, &promo)) return nil;
+    (void)[self currentFEN];
+    char b[64];
+    memcpy(b, _boardStr.UTF8String, 64);
+    char piece = b[from];
+    if (piece == '.') return nil;
+    BOOL moverWhite = isupper((unsigned char)piece) != 0;
+    CH44Move m;
+    if (!CH44MoveFromUCIOnBoard(b, uci, _epIdx, &m)) return nil;
+    char nb[64];
+    CH44ApplyMoveToBoard(b, m, nb);
+    int maskNb = CH44CastlingMaskForBoard(nb);
+    int epNb = CH44NextEpIndex(from, to, piece);
+    int matBefore = CH44MoverMaterialCp(b, moverWhite);
+    BOOL underpromo = promo && toupper((unsigned char)promo) != 'Q';
+    int worstNet = INT_MAX;
+    NSArray<NSString *> *oppMoves = CH44GenLegalMovesLAN(nb, !moverWhite, maskNb, epNb);
+    for (NSString *ouci in oppMoves) {
+        CH44Move om;
+        if (!CH44MoveFromUCIOnBoard(nb, ouci, epNb, &om)) continue;
+        char oppPiece = nb[om.from];
+        if (oppPiece == '.') continue;
+        int victimSq;
+        char victim;
+        if (om.isEP) {
+            victimSq = (om.from / 8) * 8 + (om.to % 8);
+            victim = nb[victimSq];
+        } else {
+            victimSq = om.to;
+            victim = nb[victimSq];
+        }
+        if (victim == '.' || ((BOOL)isupper((unsigned char)victim)) != moverWhite) continue;
+        // Attribute the hang to THIS move: the moved piece itself was taken,
+        // or a piece it was defending before the move is no longer defended.
+        BOOL attributed = (victimSq == to);
+        if (!attributed) {
+            attributed = CH44SqAttacked(b, victimSq, moverWhite) && !CH44SqAttacked(nb, victimSq, moverWhite);
+        }
+        if (!attributed) continue;
+        char nb2[64];
+        CH44ApplyMoveToBoard(nb, om, nb2);
+        int net = CH44MoverMaterialCp(nb2, moverWhite) - matBefore;
+        int bestNet = net;
+        int mask2 = CH44CastlingMaskForBoard(nb2);
+        int ep2 = CH44NextEpIndex(om.from, om.to, oppPiece);
+        NSArray<NSString *> *ourMoves = CH44GenLegalMovesLAN(nb2, moverWhite, mask2, ep2);
+        for (NSString *ruci in ourMoves) {
+            CH44Move rm;
+            if (!CH44MoveFromUCIOnBoard(nb2, ruci, ep2, &rm)) continue;
+            if (rm.to != om.to) continue; // recapture of the capturing piece
+            char nb3[64];
+            CH44ApplyMoveToBoard(nb2, rm, nb3);
+            int rnet = CH44MoverMaterialCp(nb3, moverWhite) - matBefore;
+            if (rnet > bestNet) bestNet = rnet;
+        }
+        if (bestNet < worstNet) worstNet = bestNet;
+    }
+    BOOL sacrifice = (worstNet != INT_MAX && worstNet <= -80);
+    if (!sacrifice && !underpromo) {
+        // Fallback: the moved piece landed attacked + undefended but the
+        // capture is not currently a legal reply (e.g. we gave check), so
+        // the loop above never saw it. Material delta of just losing it:
+        char landed = nb[to];
+        if (CH44PieceValueCp(landed) >= 100 && CH44SqAttacked(nb, to, !moverWhite) && !CH44SqAttacked(nb, to, moverWhite)) {
+            char nb2[64];
+            memcpy(nb2, nb, 64);
+            nb2[to] = '.';
+            int net = CH44MoverMaterialCp(nb2, moverWhite) - matBefore;
+            if (net <= -80) { sacrifice = YES; worstNet = net; }
+        }
+    }
+    if (!sacrifice && !underpromo) return nil;
+    return @{ @"sacrifice": @(sacrifice),
+              @"underpromotion": @(underpromo),
+              @"netCp": @(sacrifice ? worstNet : 0),
+              @"offeredCp": @(CH44PieceValueCp(piece)) };
 }
 
 // Opponent move (UCI) that checkmates the side to move on the next move,
@@ -2358,6 +2556,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 @property (nonatomic, strong) NSMutableArray<CAShapeLayer *> *threatLayers;
 - (void)setFromPoint:(CGPoint)p1 toPoint:(CGPoint)p2 aggressive:(BOOL)aggr;
 - (void)setThreatPoints:(NSArray<NSValue *> *)points mateThreat:(BOOL)mate;
+- (void)setThreatArrows:(NSArray<NSArray<NSValue *> *> *)arrows mateThreat:(BOOL)mate;
 - (void)clearThreats;
 - (void)clearArrow;
 @end
@@ -2376,7 +2575,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
             [self.layer addSublayer:l];
         }
         _threatLayers = [NSMutableArray array];
-        for (int i = 0; i < 20; i++) {
+        for (int i = 0; i < 28; i++) {
             CAShapeLayer *l = [CAShapeLayer layer];
             [_threatLayers addObject:l];
             [self.layer addSublayer:l];
@@ -2385,33 +2584,48 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     return self;
 }
 
-- (void)setFromPoint:(CGPoint)p1 toPoint:(CGPoint)p2 aggressive:(BOOL)aggr {
-    UIColor *col = aggr ? [UIColor colorWithRed:1.0 green:0.45 blue:0.08 alpha:0.95]
-                        : [UIColor colorWithRed:0.25 green:0.9 blue:0.35 alpha:0.95];
-    CGColorRef cc = col.CGColor;
+// Proper arrow polygon: a uniform thick shaft with a triangular head whose
+// tip touches p2. (The old v15 path tapered from a point - a kite, not an
+// arrow.) Returns a created path the caller must release, or NULL if the
+// points coincide.
+- (CGPathRef)arrowPathFrom:(CGPoint)p1 to:(CGPoint)p2 shaftHalf:(CGFloat)shaftHalf headLen:(CGFloat)headLen headHalf:(CGFloat)headHalf {
     CGFloat dx = p2.x - p1.x, dy = p2.y - p1.y;
     CGFloat len = hypot(dx, dy);
-    if (len < 1) len = 1;
+    if (len < 8) return NULL;
     CGFloat ux = dx / len, uy = dy / len;
-    CGPoint a = CGPointMake(p1.x + ux * 20, p1.y + uy * 20);
-    CGPoint b = CGPointMake(p2.x - ux * 30, p2.y - uy * 30);
-    CGPoint h1 = CGPointMake(b.x - uy * 13, b.y + ux * 13);
-    CGPoint h2 = CGPointMake(b.x + uy * 13, b.y - ux * 13);
+    CGFloat px = -uy, py = ux;
+    CGPoint a = CGPointMake(p1.x + ux * 14, p1.y + uy * 14);
+    CGPoint hb = CGPointMake(p2.x - ux * headLen, p2.y - uy * headLen);
+    CGPoint aL = CGPointMake(a.x + px * shaftHalf, a.y + py * shaftHalf);
+    CGPoint aR = CGPointMake(a.x - px * shaftHalf, a.y - py * shaftHalf);
+    CGPoint bL = CGPointMake(hb.x + px * headHalf, hb.y + py * headHalf);
+    CGPoint bR = CGPointMake(hb.x - px * headHalf, hb.y - py * headHalf);
     CGMutablePathRef path = CGPathCreateMutable();
-    CGPathMoveToPoint(path, NULL, a.x, a.y);
-    CGPathAddLineToPoint(path, NULL, b.x, b.y);
-    CGPathAddLineToPoint(path, NULL, h1.x, h1.y);
+    CGPathMoveToPoint(path, NULL, aL.x, aL.y);
+    CGPathAddLineToPoint(path, NULL, bL.x, bL.y);
     CGPathAddLineToPoint(path, NULL, p2.x, p2.y);
-    CGPathAddLineToPoint(path, NULL, h2.x, h2.y);
+    CGPathAddLineToPoint(path, NULL, bR.x, bR.y);
+    CGPathAddLineToPoint(path, NULL, aR.x, aR.y);
     CGPathCloseSubpath(path);
+    return path;
+}
+
+// Hint arrow. The aggr parameter now means brilliant (v18): the green arrow
+// always shows the best-or-brilliant recommendation; brilliant moves get a
+// brighter cyan-green + thicker shaft. Green in every case (the screenshot
+// style); captures/checks no longer recolour it.
+- (void)setFromPoint:(CGPoint)p1 toPoint:(CGPoint)p2 aggressive:(BOOL)aggr {
+    UIColor *col = aggr ? [UIColor colorWithRed:0.05 green:0.95 blue:0.55 alpha:0.97]
+                        : [UIColor colorWithRed:0.25 green:0.90 blue:0.35 alpha:0.95];
+    CGPathRef path = [self arrowPathFrom:p1 to:p2 shaftHalf:(aggr ? 6.0 : 4.5) headLen:19 headHalf:(aggr ? 13.0 : 11.0)];
     _arrowLayer.path = path;
-    CGPathRelease(path);
-    _arrowLayer.fillColor = cc;
-    _arrowLayer.strokeColor = cc;
-    _arrowLayer.lineWidth = 3;
+    if (path) CGPathRelease(path);
+    _arrowLayer.fillColor = col.CGColor;
+    _arrowLayer.strokeColor = col.CGColor;
+    _arrowLayer.lineWidth = 1;
     _arrowLayer.lineJoin = kCALineJoinRound;
     for (CAShapeLayer *ring in @[_ring1Layer, _ring2Layer]) {
-        ring.strokeColor = cc;
+        ring.strokeColor = col.CGColor;
         ring.fillColor = [UIColor colorWithRed:0 green:0 blue:0 alpha:0.18].CGColor;
         ring.lineWidth = 4;
     }
@@ -2423,7 +2637,6 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     CGPathRelease(rp2);
     self.hidden = NO;
 }
-
 - (void)setThreatPoints:(NSArray<NSValue *> *)points mateThreat:(BOOL)mate {
     UIColor *col = mate ? [UIColor colorWithRed:1.0 green:0.12 blue:0.12 alpha:0.95]
                         : [UIColor colorWithRed:1.0 green:0.32 blue:0.18 alpha:0.92];
@@ -2438,6 +2651,32 @@ static CGPoint CH44BoundsCenter(UIView *v) {
             l.strokeColor = col.CGColor;
             l.fillColor = [UIColor colorWithRed:0.9 green:0.1 blue:0.1 alpha:(mate ? 0.28 : 0.13)].CGColor;
             l.lineWidth = mate ? 6 : 3.5;
+        } else {
+            l.path = NULL;
+        }
+    }
+}
+
+// Threat arrows (v18, screenshot style): one red arrow from each attacking
+// opponent piece's square to the threatened friendly piece's square.
+// `arrows` items are @[@(fromPoint NSValue), @(toPoint NSValue)]. A mate-in-1
+// threat renders brighter + thicker.
+- (void)setThreatArrows:(NSArray<NSArray<NSValue *> *> *)arrows mateThreat:(BOOL)mate {
+    UIColor *col = mate ? [UIColor colorWithRed:1.0 green:0.08 blue:0.08 alpha:0.97]
+                        : [UIColor colorWithRed:1.0 green:0.30 blue:0.16 alpha:0.92];
+    NSUInteger n = MIN(arrows.count, self.threatLayers.count);
+    for (NSUInteger i = 0; i < self.threatLayers.count; i++) {
+        CAShapeLayer *l = self.threatLayers[i];
+        if (i < n) {
+            CGPoint fp = [arrows[i][0] CGPointValue];
+            CGPoint tp = [arrows[i][1] CGPointValue];
+            CGPathRef path = [self arrowPathFrom:fp to:tp shaftHalf:(mate ? 6.0 : 4.5) headLen:(mate ? 21 : 18) headHalf:(mate ? 13.0 : 11.0)];
+            l.path = path;
+            if (path) CGPathRelease(path);
+            l.fillColor = col.CGColor;
+            l.strokeColor = col.CGColor;
+            l.lineWidth = 1;
+            l.lineJoin = kCALineJoinRound;
         } else {
             l.path = NULL;
         }
@@ -2464,7 +2703,6 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 @interface CH44Manager : NSObject
 @property (nonatomic, strong) UIWindow *window;
 @property (nonatomic, strong) UIView *panel;
-@property (nonatomic, strong) UISwitch *enableSwitch;
 @property (nonatomic, strong) UIView *hintBox;
 @property (nonatomic, strong) UILabel *hintLabel;
 @property (nonatomic, strong) CH44ArrowView *arrowView;
@@ -2474,8 +2712,6 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 @property (nonatomic, assign) NSInteger hintStage; // 0 quick pending, 1 deep pending, 2 done
 @property (nonatomic, assign) NSUInteger hintToken;
 @property (nonatomic, assign) BOOL analyzing;
-@property (nonatomic, strong) CH44GlassSegmentedControl *colorSeg;
-@property (nonatomic, strong) CH44GlassSegmentedControl *strengthSeg;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) NSTimer *timer;
 
@@ -2494,648 +2730,59 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 @property (nonatomic, assign) BOOL panelOpen;
 @property (nonatomic, assign) CGPoint panelRestCenter;
 @property (nonatomic, assign) NSTimeInterval lastFullDiscovery;
-@property (nonatomic, assign) BOOL allowAppliedValid;
-@property (nonatomic, assign) BOOL allowWhiteApplied;
-@property (nonatomic, assign) BOOL allowBlackApplied;
 
 + (instancetype)sharedManager;
 - (void)install;
 - (void)poll;
 - (BOOL)pollCheap;
-- (BOOL)applyAllowUserIfNeeded:(id)board;
 - (void)cancelHints;
 - (void)updateHintsForFEN:(NSString *)fen;
-- (void)startHintAnalysisForFEN:(NSString *)fen movetimeMs:(NSInteger)movetimeMs stage:(NSInteger)stage;
-- (void)drawHintForUCI:(NSString *)uci;
-- (void)updateThreatsForFEN:(NSString *)fen;
-- (void)togglePanel;
-- (void)floatButtonTapped;
-- (void)buttonPressed;
-- (void)buttonReleased;
-- (void)handleDrag:(UIPanGestureRecognizer *)gesture;
-- (void)settingsChanged;
-@end
-
-@implementation CH44Manager
-
-+ (instancetype)sharedManager {
-    static CH44Manager *s;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ s = [[CH44Manager alloc] init]; });
-    return s;
-}
-
-- (void)install {
-    if (self.window) return;
-
-    // Associate the overlay with a real window scene. A window created with
-    // initWithFrame: has no scene, and scene-based apps (modern Chess.com,
-    // and LiveContainer's host) do not display sceneless windows — the dylib
-    // loads but the menu is invisible. Size from the scene's coordinate
-    // space, not the physical screen, so placement also works inside
-    // LiveContainer virtual/multitask windows.
-    UIWindowScene *scene = nil;
-    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-        if (![s isKindOfClass:[UIWindowScene class]]) continue;
-        UIWindowScene *ws = (UIWindowScene *)s;
-        if (ws.activationState == UISceneActivationStateForegroundActive) { scene = ws; break; }
-        if (!scene) scene = ws;
-    }
-    CGRect bounds = scene ? scene.coordinateSpace.bounds : UIScreen.mainScreen.bounds;
-
-    UIWindow *window = scene ? [[CH44PassthroughWindow alloc] initWithWindowScene:scene]
-                             : [[CH44PassthroughWindow alloc] initWithFrame:bounds];
-    window.frame = bounds;
-    self.window = window;
-    window.windowLevel = UIWindowLevelAlert + 100;
-    window.backgroundColor = [UIColor clearColor];
-
-    UIViewController *rootVC = [[UIViewController alloc] init];
-    CH44OverlayView *root = [[CH44OverlayView alloc] initWithFrame:bounds];
-    root.backgroundColor = [UIColor clearColor];
-    rootVC.view = root;
-    window.rootViewController = rootVC;
-
-    // Best-move arrow layer: bottom of the overlay stack (button/panel sit
-    // above it), drawn in overlay-window coordinates.
-    self.arrowView = [[CH44ArrowView alloc] initWithFrame:root.bounds];
-    self.arrowView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    self.arrowView.hidden = YES;
-    [root addSubview:self.arrowView];
-
-    // Floating menu button: liquid-glass circle, press/drag springs.
-    UIButton *floatBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    floatBtn.frame = CGRectMake(bounds.size.width - 110, bounds.size.height * 0.62, 58, 58);
-    floatBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
-    CH44StyleGlassShadow(floatBtn);
-    UIView *btnGlass = [[UIView alloc] initWithFrame:floatBtn.bounds];
-    btnGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    btnGlass.layer.cornerRadius = floatBtn.bounds.size.width / 2.0;
-    btnGlass.layer.masksToBounds = YES;
-    btnGlass.layer.borderWidth = 0.5;
-    btnGlass.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.4].CGColor;
-    btnGlass.userInteractionEnabled = NO;
-    UIVisualEffectView *btnBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
-    btnBlur.frame = btnGlass.bounds;
-    btnBlur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [btnGlass addSubview:btnBlur];
-    UIView *btnWash = [[UIView alloc] initWithFrame:btnGlass.bounds];
-    btnWash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    btnWash.backgroundColor = [[UIColor systemGreenColor] colorWithAlphaComponent:0.35];
-    [btnGlass addSubview:btnWash];
-    [btnGlass addSubview:CH44SheenView(btnGlass.bounds)];
-    [floatBtn addSubview:btnGlass];
-    [floatBtn sendSubviewToBack:btnGlass];
-    // User's gold flower-of-life artwork replaces the "AI" text (same image
-    // as the Universal Mod Menu button), circular-clipped on the image view
-    // so the button layer's shadow stays unclipped.
-    UIImage *iconImg = CH44IconImage();
-    UIImageView *iconView = [[UIImageView alloc] initWithFrame:floatBtn.bounds];
-    iconView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    iconView.contentMode = UIViewContentModeScaleAspectFill;
-    iconView.image = iconImg;
-    iconView.layer.cornerRadius = floatBtn.bounds.size.width / 2.0;
-    iconView.layer.masksToBounds = YES;
-    iconView.userInteractionEnabled = NO;
-    [floatBtn addSubview:iconView];
-    floatBtn.layer.borderWidth = 0.5;
-    floatBtn.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.4].CGColor;
-    floatBtn.accessibilityLabel = @"Chess44 AI";
-    CH44DiagIcon = iconImg ? [NSString stringWithFormat:@"%.0fx%.0f", iconImg.size.width, iconImg.size.height] : @"nil";
-    [floatBtn addTarget:self action:@selector(buttonPressed) forControlEvents:UIControlEventTouchDown];
-    [floatBtn addTarget:self action:@selector(floatButtonTapped) forControlEvents:UIControlEventTouchUpInside];
-    [floatBtn addTarget:self action:@selector(buttonReleased) forControlEvents:UIControlEventTouchUpOutside];
-    [floatBtn addTarget:self action:@selector(buttonReleased) forControlEvents:UIControlEventTouchCancel];
-    self.floatButton = floatBtn;
-    [root addSubview:floatBtn];
-    UIPanGestureRecognizer *buttonPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
-    [floatBtn addGestureRecognizer:buttonPan];
-
-    // Floating hint box: a small glass pill riding above the button (it
-    // follows drags/press springs since it is a subview), showing the
-    // engine's best move even while the panel is closed.
-    UIView *hintBox = [[UIView alloc] initWithFrame:CGRectMake(-46, -40, 150, 32)];
-    hintBox.userInteractionEnabled = NO;
-    hintBox.layer.cornerRadius = 16;
-    hintBox.layer.masksToBounds = YES;
-    UIVisualEffectView *hintBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
-    hintBlur.frame = hintBox.bounds;
-    hintBlur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [hintBox addSubview:hintBlur];
-    UILabel *hintLabel = [[UILabel alloc] initWithFrame:hintBox.bounds];
-    hintLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    hintLabel.textAlignment = NSTextAlignmentCenter;
-    hintLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    hintLabel.textColor = [UIColor whiteColor];
-    hintLabel.text = @"Hint: …";
-    [hintBox addSubview:hintLabel];
-    self.hintBox = hintBox;
-    self.hintLabel = hintLabel;
-    [floatBtn addSubview:hintBox];
-
-    // Panel: liquid-glass card — thin-material blur, grey wash, diagonal
-    // sheen, hairline border; shadow lives on the outer view, content is
-    // clipped by an inner container.
-    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(12, 90, bounds.size.width - 24, 652)];
-    panel.backgroundColor = [UIColor clearColor];
-    CH44StyleGlassShadow(panel);
-    panel.hidden = YES;
-    self.panel = panel;
-    [root addSubview:panel];
-    UIPanGestureRecognizer *panelPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
-    [panel addGestureRecognizer:panelPan];
-    self.panelRestCenter = panel.center;
-
-    UIView *clip = [[UIView alloc] initWithFrame:panel.bounds];
-    clip.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    clip.backgroundColor = [UIColor clearColor];
-    clip.layer.cornerRadius = 28;
-    clip.layer.masksToBounds = YES;
-    clip.layer.borderWidth = 0.5;
-    clip.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35].CGColor;
-    [panel addSubview:clip];
-    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
-    blur.frame = clip.bounds;
-    blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [clip addSubview:blur];
-    UIView *wash = [[UIView alloc] initWithFrame:clip.bounds];
-    wash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    wash.backgroundColor = [[UIColor systemGrayColor] colorWithAlphaComponent:0.14];
-    wash.userInteractionEnabled = NO;
-    [clip addSubview:wash];
-    [clip addSubview:CH44SheenView(clip.bounds)];
-
-    CGFloat pw = panel.frame.size.width;
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, pw - 40, 24)];
-    title.text = @"Chess44 AI v17";
-    title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-    title.textColor = [UIColor labelColor];
-    [clip addSubview:title];
-
-    UILabel *subtitle = [[UILabel alloc] initWithFrame:CGRectMake(20, 42, pw - 40, 18)];
-    subtitle.text = @"Offline only · Stockfish";
-    subtitle.font = [UIFont systemFontOfSize:12];
-    subtitle.textColor = [UIColor secondaryLabelColor];
-    [clip addSubview:subtitle];
-
-    CH44Divider(clip, 68, pw);
-
-    UILabel *enableLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 78, 160, 32)];
-    enableLabel.text = @"Enable AI";
-    enableLabel.font = [UIFont systemFontOfSize:16];
-    enableLabel.textColor = [UIColor labelColor];
-    [clip addSubview:enableLabel];
-
-    self.enableSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(pw - 70, 78, 54, 32)];
-    self.enableSwitch.on = NO;
-    self.enableSwitch.onTintColor = [UIColor systemGreenColor];
-    [self.enableSwitch addTarget:self action:@selector(settingsChanged) forControlEvents:UIControlEventValueChanged];
-    [clip addSubview:self.enableSwitch];
-
-    CH44Divider(clip, 122, pw);
-
-    UILabel *hintRowLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 132, 200, 32)];
-    hintRowLabel.text = @"Best-move hints (auto)";
-    hintRowLabel.font = [UIFont systemFontOfSize:16];
-    hintRowLabel.textColor = [UIColor labelColor];
-    [clip addSubview:hintRowLabel];
-
-    UILabel *hintStateLabel = [[UILabel alloc] initWithFrame:CGRectMake(pw - 170, 132, 150, 32)];
-    hintStateLabel.text = @"● Auto";
-    hintStateLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    hintStateLabel.textColor = [UIColor systemGreenColor];
-    hintStateLabel.textAlignment = NSTextAlignmentRight;
-    [clip addSubview:hintStateLabel];
-
-    CH44Divider(clip, 176, pw);
-
-    UILabel *colorLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 186, pw - 40, 18)];
-    colorLabel.text = @"AI plays";
-    colorLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
-    colorLabel.textColor = [UIColor secondaryLabelColor];
-    [clip addSubview:colorLabel];
-
-    self.colorSeg = [[CH44GlassSegmentedControl alloc] initWithTitles:@[@"Black", @"White", @"Both"]];
-    self.colorSeg.frame = CGRectMake(20, 208, pw - 40, 40);
-    [self.colorSeg setSelectedIndex:0 animated:NO notify:NO];
-    __weak CH44Manager *weakSelf = self;
-    self.colorSeg.onSelect = ^(NSInteger idx) { (void)idx; [weakSelf settingsChanged]; };
-    [clip addSubview:self.colorSeg];
-
-    UILabel *strengthLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 260, pw - 40, 18)];
-    strengthLabel.text = @"Strength";
-    strengthLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
-    strengthLabel.textColor = [UIColor secondaryLabelColor];
-    [clip addSubview:strengthLabel];
-
-    self.strengthSeg = [[CH44GlassSegmentedControl alloc] initWithTitles:@[@"Casual", @"Normal", @"Strong"]];
-    self.strengthSeg.frame = CGRectMake(20, 282, pw - 40, 40);
-    [self.strengthSeg setSelectedIndex:1 animated:NO notify:NO];
-    self.strengthSeg.onSelect = ^(NSInteger idx) { (void)idx; [weakSelf settingsChanged]; };
-    [clip addSubview:self.strengthSeg];
-
-    UILabel *threatLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 342, 200, 32)];
-    threatLabel.text = @"Opponent threats";
-    threatLabel.font = [UIFont systemFontOfSize:16];
-    threatLabel.textColor = [UIColor labelColor];
-    [clip addSubview:threatLabel];
-
-    self.threatSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(pw - 70, 342, 54, 32)];
-    self.threatSwitch.on = YES;
-    self.threatSwitch.onTintColor = [UIColor systemRedColor];
-    [self.threatSwitch addTarget:self action:@selector(settingsChanged) forControlEvents:UIControlEventValueChanged];
-    [clip addSubview:self.threatSwitch];
-
-    CH44Divider(clip, 386, pw);
-
-    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 396, pw - 40, 236)];
-    self.statusLabel.font = [UIFont systemFontOfSize:12];
-    self.statusLabel.textColor = [UIColor secondaryLabelColor];
-    self.statusLabel.numberOfLines = 0;
-    self.statusLabel.text = @"Open an offline game, enable AI, and play your move.";
-    [clip addSubview:self.statusLabel];
-
-    // Become visible, then hand key-window status back to the app window.
-    [window makeKeyAndVisible];
-    for (UIWindow *w in UIApplication.sharedApplication.windows) {
-        if (w != window && w.windowLevel == UIWindowLevelNormal) { [w makeKeyWindow]; break; }
-    }
-
-    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.4 target:self selector:@selector(poll) userInfo:nil repeats:YES];
-    [[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];
-    [self poll];
-}
-
-- (void)buttonPressed {
-    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0.5
-                        options:UIViewAnimationOptionAllowUserInteraction animations:^{
-        self.floatButton.transform = CGAffineTransformMakeScale(0.88, 0.88);
-    } completion:nil];
-}
-
-- (void)buttonReleased {
-    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.6 initialSpringVelocity:0.8
-                        options:UIViewAnimationOptionAllowUserInteraction animations:^{
-        self.floatButton.transform = CGAffineTransformIdentity;
-    } completion:nil];
-}
-
-- (void)floatButtonTapped {
-    [self buttonReleased];
-    if (self.dragMoved) { self.dragMoved = NO; return; } // ended a drag, not a tap
-    [self togglePanel];
-}
-
-- (void)handleDrag:(UIPanGestureRecognizer *)gesture {
-    UIView *v = gesture.view;
-    UIView *root = v.superview;
-    if (!v || !root) return;
-    if (gesture.state == UIGestureRecognizerStateBegan) {
-        self.dragStartCenter = v.center;
-        self.dragStartLocation = [gesture locationInView:root];
-        if (v == self.floatButton) self.dragMoved = NO;
-    } else if (gesture.state == UIGestureRecognizerStateChanged) {
-        if (v == self.floatButton) self.dragMoved = YES;
-        CGPoint loc = [gesture locationInView:root];
-        CGFloat halfW = v.bounds.size.width / 2.0;
-        CGFloat halfH = v.bounds.size.height / 2.0;
-        CGFloat cx = loc.x - (self.dragStartLocation.x - self.dragStartCenter.x);
-        CGFloat cy = loc.y - (self.dragStartLocation.y - self.dragStartCenter.y);
-        CGFloat maxX = MAX(root.bounds.size.width - halfW, halfW);
-        CGFloat maxY = MAX(root.bounds.size.height - halfH, halfH);
-        v.center = CGPointMake(MIN(MAX(cx, halfW), maxX), MIN(MAX(cy, halfH), maxY));
-    } else if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled) {
-        if (v == self.floatButton) [self buttonReleased];
-        if (v == self.panel) self.panelRestCenter = v.center;
-    }
-}
-
-- (void)togglePanel {
-    self.panelOpen = !self.panelOpen;
-    [self poll];
-    UIView *panel = self.panel;
-    UIView *btn = self.floatButton;
-    if (!panel || !btn) {
-        if (panel) panel.hidden = !self.panelOpen;
-        return;
-    }
-    if (self.panelOpen) {
-        // Morph: spring out of the button into the panel, settle at rest.
-        CGPoint target = self.panelRestCenter;
-        if (CGPointEqualToPoint(target, CGPointZero)) target = panel.center;
-        panel.hidden = NO;
-        panel.center = btn.center;
-        panel.transform = CGAffineTransformMakeScale(0.82, 0.82);
-        panel.alpha = 0;
-        [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.6
-                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                         animations:^{
-            panel.center = target;
-            panel.transform = CGAffineTransformIdentity;
-            panel.alpha = 1;
-            btn.alpha = 0.45;
-            btn.transform = CGAffineTransformMakeScale(0.85, 0.85);
-        } completion:nil];
-    } else {
-        // Morph back: shrink into the button, fade out, restore.
-        CGPoint btnCenter = btn.center;
-        [UIView animateWithDuration:0.32 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                         animations:^{
-            panel.center = btnCenter;
-            panel.transform = CGAffineTransformMakeScale(0.82, 0.82);
-            panel.alpha = 0;
-            btn.alpha = 1;
-            btn.transform = CGAffineTransformIdentity;
-        } completion:^(BOOL finished) {
-            (void)finished;
-            panel.hidden = YES;
-            panel.transform = CGAffineTransformIdentity;
-            panel.alpha = 1;
-            panel.center = self.panelRestCenter;
-        }];
-    }
-}
-
-- (void)teardownController {
-    [self cancelHints];
-    if (self.controller) {
-        [self.controller cancelPendingMove];
-        [self.controller terminateEngine];
-        self.controller = nil;
-    }
-    self.adapter = nil;
-    self.engineStarted = NO;
-    self.allowAppliedValid = NO;
-    self.lastFEN = nil;
-    if (self.boardView) CH44SetAllowUser(self.boardView, YES, YES);
-}
-
-- (SFColorOptions)selectedAIColors {
-    SFColorOptions colors;
-    switch (self.colorSeg.selectedIndex) {
-        case 1: colors = SFColorOptionWhite; break;
-        case 2: colors = (SFColorOptionWhite | SFColorOptionBlack); break;
-        default: colors = SFColorOptionBlack; break;
-    }
-    // In a vs-Computer game the human plays the other side; "Both" would
-    // mean the engine also moves for the human — restrict to Black there.
-    if (self.context == SFGameContextVsComputerOffline && colors == (SFColorOptionWhite | SFColorOptionBlack)) {
-        colors = SFColorOptionBlack;
-    }
-    return colors;
-}
-
-- (void)applySettingsToController {
-    if (!self.controller) return;
-    self.controller.aiColors = [self selectedAIColors];
-    switch (self.strengthSeg.selectedIndex) {
-        case 0:
-            self.controller.options.depth = 6; self.controller.options.skillLevel = 10;
-            self.controller.options.movetimeMs = 300; break;
-        case 2:
-            self.controller.options.depth = 16; self.controller.options.skillLevel = 20;
-            self.controller.options.movetimeMs = 1500; break;
-        default:
-            self.controller.options.depth = 12; self.controller.options.skillLevel = 20;
-            self.controller.options.movetimeMs = 800; break;
-    }
-    self.controller.options.searchTimeoutSeconds = 20;
-    self.controller.options.moveDelaySeconds = 0.35;
-    self.allowAppliedValid = NO; // re-apply movement locks on next poll
-    if (self.enableSwitch.on && self.boardView) {
-        SFColorOptions colors = self.controller.aiColors;
-        CH44SetAllowUser(self.boardView,
-                         !(colors & SFColorOptionWhite),
-                         !(colors & SFColorOptionBlack));
-    }
-}
-
-- (void)settingsChanged {
-    // Hints are always on (automatic, no button): they follow the side to
-    // move and always run at maximum strength, independent of these
-    // auto-play controls.
-    if (!self.threatSwitch.on) {
-        [self.arrowView clearThreats];
-        CH44DiagThreat = nil;
-        self.threatFEN = nil;
-    }
-    if (!self.enableSwitch.on) {
-        if (self.controller) [self.controller cancelPendingMove];
-        if (self.boardView) CH44SetAllowUser(self.boardView, YES, YES);
-        [self setStatus:@"AI disabled."];
-        return;
-    }
-    [self applySettingsToController];
-    self.lastFEN = nil; // force a fresh notify on next poll
-    [self poll];
-}
-
-- (void)setStatus:(NSString *)text {
-    if (![self.statusLabel.text isEqualToString:text]) self.statusLabel.text = text;
-}
-
-- (void)poll {
-    NSTimeInterval now = CACurrentMediaTime();
-    // v17 visibility guard: LiveContainer can resize/reposition the guest
-    // window after install, stranding the fixed-frame float button
-    // off-screen (reported: menu "disappeared", button sliver at edge).
-    // Re-clamp it into the overlay window every poll and re-show the
-    // window if something hid it.
-    if (self.floatButton && self.window) {
-        if (self.window.hidden) [self.window makeKeyAndVisible];
-        CGRect wb = self.window.bounds;
-        if (wb.size.width > 80 && wb.size.height > 80) {
-            CGPoint c = self.floatButton.center;
-            CGFloat half = self.floatButton.bounds.size.width / 2.0;
-            CGFloat nx = MIN(MAX(c.x, half + 8), wb.size.width - half - 8);
-            CGFloat ny = MIN(MAX(c.y, half + 8), wb.size.height - half - 8);
-            if (!CGPointEqualToPoint(c, CGPointMake(nx, ny))) self.floatButton.center = CGPointMake(nx, ny);
-        }
-    }
-    // Fast path (v14): once a game is live, polling must stay cheap — the
-    // full discovery below walks the whole view tree and probes every VC,
-    // which cost visible frame drops. The cheap path revalidates the cached
-    // board/context and only reads the position.
-    if (self.gameObj && self.controller && self.boardView && self.adapter) {
-        if ([self pollCheap]) return;
-        [self teardownController];
-        self.gameObj = nil;
-        self.boardView = nil;
-    }
-    if (self.lastFullDiscovery > 0 && now - self.lastFullDiscovery < 1.2) return; // throttle expensive rediscovery
-    self.lastFullDiscovery = now;
-    id board = CH44FindBoardView();
-    if (!board) {
-        if (self.controller || self.gameObj) [self teardownController];
-        self.boardView = nil; self.gameObj = nil;
-        [self setStatus:[NSString stringWithFormat:@"No game board found. v10 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
-                         CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
-                         CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
-        return;
-    }
-    self.boardView = board;
-    id game = CH44GameInResponderChain(board);
-    if (!game) {
-        // SwiftUI bot boards: reconstruct the position from the square
-        // views' accessibility labels and play through them directly.
-        CH44ReconstructedModel *recon = [CH44ReconstructedModel sharedModel];
-        [recon updateWithSquareViews:CH44DiagSquareViews];
-        if ([recon currentFEN]) {
-            game = recon;
-            CH44DiagGameVia = @"reconstructed";
-        }
-    }
-    if (!game) {
-        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v10 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
-                         CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
-                         CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
-        return;
-    }
-
-    if (game != self.gameObj) {
-        // New game (or new screen): rebuild adapter+controller for its context.
-        [self teardownController];
-        self.gameObj = game;
-        NSString *detail = nil;
-        self.context = CH44ContextForBoard(board, &detail);
-        self.contextDetail = detail;
-        if (self.context == SFGameContextOnlineLiveOrDaily || self.context == SFGameContextUnknown) {
-            [self setStatus:[NSString stringWithFormat:@"%@\nAI is only available offline.", detail ?: @"Unsupported context."]];
-            return;
-        }
-        self.adapter = [[CH44GameAdapter alloc] initWithGame:game];
-        self.controller = [[StockfishAIController alloc] initWithGameModel:self.adapter context:self.context];
-        [self applySettingsToController];
-        __weak CH44Manager *weakSelf = self;
-        // nil eval path: Stockfish uses the default net embedded in
-        // libstockfish.a (INCBIN in Stockfish's network.cpp).
-        [self.controller startEngineWithEvalFilePath:nil completion:^(NSError *error) {
-            CH44Manager *s = weakSelf;
-            if (!s) return;
-            s.engineStarted = (error == nil);
-            if (error) {
-                [s setStatus:[NSString stringWithFormat:@"%@\nEngine start failed: %@", s.contextDetail ?: @"", error.localizedDescription]];
-            } else {
-                s.lastFEN = nil;
-            }
-        }];
-    }
-
-    if (!self.enableSwitch.on || !self.controller) return;
-
-    SFColorOptions colors = self.controller.aiColors;
-    CH44SetAllowUser(board, !(colors & SFColorOptionWhite), !(colors & SFColorOptionBlack));
-
-    NSString *fen = [self.adapter sf_fenForCurrentPosition];
-    if (fen.length > 0 && ![fen isEqualToString:self.lastFEN]) {
-        self.lastFEN = fen;
-        [self.controller notifyPositionChanged];
-    }
-    if (fen.length > 0) [self updateHintsForFEN:fen];
-    if (fen.length > 0) [self updateThreatsForFEN:fen];
-    NSString *rej = self.controller.lastRejectionReason;
-    NSString *state = self.controller.isSearchInFlight ? @"Engine thinking…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
-    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @""]];
-}
-- (BOOL)applyAllowUserIfNeeded:(id)board {
-    SFColorOptions colors = self.controller.aiColors;
-    BOOL w = !(colors & SFColorOptionWhite);
-    BOOL b = !(colors & SFColorOptionBlack);
-    if (self.allowAppliedValid && self.allowWhiteApplied == w && self.allowBlackApplied == b) return YES;
-    CH44SetAllowUser(board, w, b);
-    self.allowAppliedValid = YES;
-    self.allowWhiteApplied = w;
-    self.allowBlackApplied = b;
-    return YES;
-}
-
-// Cheap live-game poll (v14 lag fix): no view-tree walks, no discovery
-// scans, no diagnostics. Validates the cached board is still on screen
-// and the context unchanged, then reads the position (64 cached square
-// labels for reconstructed boards) and notifies only on change.
-// Returns NO when the cache is stale, sending poll to full rediscovery.
-- (BOOL)pollCheap {
-    id board = self.boardView;
-    if (!board) return NO;
-    id sample = CH44DiagSquareViews.firstObject;
-    if (sample && [sample isKindOfClass:[UIView class]] && !((UIView *)sample).window) return NO;
-    NSString *detail = nil;
-    if (CH44ContextForBoard(board, &detail) != self.context) return NO;
-    CH44ReconstructedModel *recon = [self.gameObj isKindOfClass:[CH44ReconstructedModel class]] ? (CH44ReconstructedModel *)self.gameObj : nil;
-    if (recon && ![recon updateWithSquareViews:CH44DiagSquareViews]) return NO;
-    NSString *fen = [self.adapter sf_fenForCurrentPosition];
-    if (!fen.length) return self.enableSwitch.on ? NO : YES; // hints idle without a FEN; gameplay needs one
-    if (self.enableSwitch.on) {
-        [self applyAllowUserIfNeeded:board];
-        if (![fen isEqualToString:self.lastFEN]) {
-            self.lastFEN = fen;
-            [self.controller notifyPositionChanged];
-        } else if (!self.analyzing && !self.controller.isSearchInFlight) {
-            [self.controller notifyPositionChanged]; // retry: may have been skipped while hints owned the engine
-        }
-    }
-    [self updateHintsForFEN:fen];
-    [self updateThreatsForFEN:fen]; // hints run even with auto-play off (the human plays the suggested move)
-    NSString *rej = self.controller.lastRejectionReason;
-    NSString *state = self.controller.isSearchInFlight ? @"Engine thinking…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
-    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @""]];
-    return YES;
-}
-
-- (void)cancelHints {
-    self.hintToken++;
-    self.analyzing = NO;
-    self.hintFEN = nil;
-    self.hintStage = 0;
-    if (self.controller) [self.controller cancelAnalysis];
-    if (self.arrowView) [self.arrowView clearArrow];
-    if (self.arrowView) [self.arrowView clearThreats];
-    self.threatFEN = nil;
-    CH44DiagThreat = nil;
-    if (self.hintLabel) self.hintLabel.text = @"Hint: …";
-    CH44DiagHint = nil;
-}
-
-// Hint state machine, called every poll with the live FEN. New position:
-// clear the old arrow and search quick (0.7s) so the arrow appears almost
-// immediately; when that lands, search maximum strength (4s, movetime-
-// bounded depth hunt for the fastest forced mate / most brilliant move)
-// and redraw with the refined best move. The human plays in between.
-- (void)updateHintsForFEN:(NSString *)fen {
-    if (!fen.length || !self.controller || self.analyzing) return;
-    if (self.controller.isSearchInFlight) return; // gameplay owns the engine; retry next poll
-    if ([fen isEqualToString:self.hintFEN]) {
-        if (self.hintStage == 0) {
-            [self startHintAnalysisForFEN:fen movetimeMs:700 stage:0];
-        } else if (self.hintStage == 1) {
-            [self startHintAnalysisForFEN:fen movetimeMs:4000 stage:1];
-        }
-        return; // stage 2 = deep result already shown for this position
-    }
-    self.hintFEN = [fen copy];
-    self.hintStage = 0;
-    [self.arrowView clearArrow];
-    self.hintLabel.text = @"Hint: …";
-    CH44DiagHint = nil;
-    [self startHintAnalysisForFEN:fen movetimeMs:700 stage:0];
-}
-
 - (void)startHintAnalysisForFEN:(NSString *)fen movetimeMs:(NSInteger)movetimeMs stage:(NSInteger)stage {
     StockfishAIController *controller = self.controller;
     if (!controller) return;
     NSUInteger token = ++self.hintToken;
     self.analyzing = YES;
     __weak CH44Manager *weakSelf = self;
-    [controller analyzeCurrentPositionWithMovetimeMs:movetimeMs completion:^(NSString *bestmoveUCI, NSError *error) {
+    if (stage == 0) {
+        // Quick arrow first (0.7s, single PV) so the best move shows almost
+        // immediately; the brilliant hunt (stage 1) then refines it.
+        [controller analyzeCurrentPositionWithMovetimeMs:700 completion:^(NSString *bestmoveUCI, NSError *error) {
+            CH44Manager *s = weakSelf;
+            if (!s || token != s.hintToken || controller != s.controller) return;
+            s.analyzing = NO;
+            NSString *curFen = [s.adapter sf_fenForCurrentPosition];
+            if (![curFen isEqualToString:fen]) {
+                s.hintFEN = nil; s.hintStage = 0;
+                [s.arrowView clearArrow];
+                s.hintLabel.text = @"Hint: …";
+                CH44DiagHint = nil;
+                return;
+            }
+            if (error || !bestmoveUCI.length) {
+                if (error && [error.domain isEqualToString:SFUCIClientErrorDomain] && error.code == SFUCIClientErrorEngineBusy) {
+                    s.hintStage = stage; // engine busy: retry this stage next poll
+                } else {
+                    s.hintStage = 1; // quick failed for real: go straight to the hunt
+                }
+                return;
+            }
+            [s drawHintForUCI:bestmoveUCI brilliant:NO extraDetail:nil];
+            s.hintStage = 1;
+            [s startHintAnalysisForFEN:fen movetimeMs:6000 stage:1]; // brilliant hunt
+        }];
+        return;
+    }
+    // Stage 1: the brilliant hunt. One full-strength MultiPV search; every
+    // ranked candidate is classified locally (sound sacrifice / underpromo)
+    // and the best qualifying one wins the green arrow. It takes its time
+    // on purpose (user: take time, no rush) — the quick arrow stays up.
+    [controller analyzeCurrentPositionWithMultipv:10 movetimeMs:(movetimeMs > 0 ? movetimeMs : 6000) completion:^(NSString *bestmoveUCI, NSArray<NSDictionary<NSString *, id> *> *candidates, NSError *error) {
         CH44Manager *s = weakSelf;
         if (!s || token != s.hintToken || controller != s.controller) return;
         s.analyzing = NO;
         NSString *curFen = [s.adapter sf_fenForCurrentPosition];
         if (![curFen isEqualToString:fen]) {
-            // Position moved on while searching: drop this hint; the next
-            // poll restarts analysis for the new position.
-            s.hintFEN = nil;
-            s.hintStage = 0;
+            s.hintFEN = nil; s.hintStage = 0;
             [s.arrowView clearArrow];
             s.hintLabel.text = @"Hint: …";
             CH44DiagHint = nil;
@@ -3143,28 +2790,83 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         }
         if (error || !bestmoveUCI.length) {
             if (error && [error.domain isEqualToString:SFUCIClientErrorDomain] && error.code == SFUCIClientErrorEngineBusy) {
-                s.hintStage = stage; // engine was busy; retry next poll
+                s.hintStage = stage; // retry next poll
             } else {
-                s.hintStage = 2;     // genuine failure: stop retrying this position
-                s.hintLabel.text = @"Hint: —";
+                s.hintStage = 2; // keep whatever quick arrow is showing
             }
             return;
         }
-        [s drawHintForUCI:bestmoveUCI];
-        if (stage == 0) {
-            s.hintStage = 1;
-            [s startHintAnalysisForFEN:fen movetimeMs:4000 stage:1]; // refine: deeper, full-strength search
-        } else {
-            s.hintStage = 2;
-        }
+        NSDictionary *choice = [s brilliantChoiceForCandidates:candidates bestmove:bestmoveUCI];
+        NSString *chosen = choice[@"move"];
+        BOOL brilliant = [choice[@"brilliant"] boolValue];
+        NSString *extra = choice[@"detail"];
+        [s drawHintForUCI:chosen.length ? chosen : bestmoveUCI brilliant:brilliant extraDetail:extra.length ? extra : nil];
+        s.hintStage = 2;
     }];
 }
+// Brilliant selection (v18), implementing Chess.com's current definition:
+// a Brilliant move is a good piece sacrifice that is the best or nearly
+// best move, after which you are not in a bad position, and (unless it is
+// itself the top move) you were not already completely winning without it.
+// Candidates arrive best-first with normalised scores (side-to-move POV,
+// mate1 = +29900). "Nearly best" = within 80cp of the top move.
+// Returns @{move, brilliant, detail}; falls back to the engine best move.
+- (NSDictionary *)brilliantChoiceForCandidates:(NSArray<NSDictionary<NSString *, id> *> *)candidates bestmove:(NSString *)bestmove {
+    NSDictionary *fallback = @{ @"move": bestmove ?: @"", @"brilliant": @NO, @"detail": @"" };
+    CH44ReconstructedModel *recon = [self.gameObj isKindOfClass:[CH44ReconstructedModel class]] ? (CH44ReconstructedModel *)self.gameObj : nil;
+    if (!recon || candidates.count == 0 || bestmove.length == 0) return fallback;
+    NSInteger bestNorm = 0, bestMate = 0;
+    BOOL foundBest = NO;
+    for (NSDictionary<NSString *, id> *cand in candidates) {
+        if ([cand[@"move"] isEqualToString:bestmove]) {
+            bestNorm = [cand[@"normCp"] integerValue];
+            bestMate = [cand[@"mate"] integerValue];
+            foundBest = YES;
+            break;
+        }
+    }
+    if (!foundBest) {
+        bestNorm = [candidates.firstObject[@"normCp"] integerValue];
+        bestMate = [candidates.firstObject[@"mate"] integerValue];
+    }
+    BOOL alreadyWinning = (bestMate > 0 && bestMate <= 2) || bestNorm >= 400;
+    for (NSDictionary<NSString *, id> *cand in candidates) {
+        NSString *move = cand[@"move"];
+        if (![move isKindOfClass:[NSString class]] || move.length < 4) continue;
+        NSDictionary *info = [recon brilliantInfoForUCI:move];
+        if (!info) continue;
+        BOOL sac = [info[@"sacrifice"] boolValue];
+        BOOL under = [info[@"underpromotion"] boolValue];
+        if (!sac && !under) continue;
+        NSInteger candNorm = [cand[@"normCp"] integerValue];
+        NSInteger candMate = [cand[@"mate"] integerValue];
+        BOOL goodAfter = candMate > 0 || candNorm >= -150;
+        if (!goodAfter) continue;
+        BOOL isTop = [move isEqualToString:bestmove];
+        NSInteger loss = bestNorm - candNorm;
+        if (loss > 80 && !isTop) continue;
+        if (alreadyWinning && !isTop) continue;
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
+        if (sac) [parts addObject:[NSString stringWithFormat:@"sacrifice net%ldcp", (long)[info[@"netCp"] integerValue]]];
+        if (under) [parts addObject:@"underpromotion"];
+        [parts addObject:@"brilliant!!"];
+        if (alreadyWinning) [parts addObject:@"already winning"];
+        [parts addObject:candMate ? [NSString stringWithFormat:@"mate%ld", (long)candMate] : [NSString stringWithFormat:@"%+ldcp", (long)candNorm]];
+        if (loss > 0) [parts addObject:[NSString stringWithFormat:@"-%ldcp vs best", (long)loss]];
+        return @{ @"move": move, @"brilliant": @YES, @"detail": [parts componentsJoinedByString:@" · "] };
+    }
+    return fallback;
+}
 
-- (void)drawHintForUCI:(NSString *)uci {
+- (void)drawHintForUCI:(NSString *)uci brilliant:(BOOL)brilliant extraDetail:(NSString *)extraDetail {
     CH44ReconstructedModel *recon = [self.gameObj isKindOfClass:[CH44ReconstructedModel class]] ? (CH44ReconstructedModel *)self.gameObj : nil;
     NSString *detail = recon ? [recon hintDetailForUCI:uci] : @"";
     char piece = recon ? [recon hintPieceForUCI:uci] : 0;
     BOOL aggressive = detail.length > 0;
+    NSMutableArray<NSString *> *diagParts = [NSMutableArray array];
+    if (detail.length) [diagParts addObject:detail];
+    if (extraDetail.length) [diagParts addObject:extraDetail];
+    NSString *diagDetail = [diagParts componentsJoinedByString:@" · "];
 
     int from = 0, to = 0; char promo = 0;
     NSString *text = [NSString stringWithFormat:@"%@ %@", CH44HintPieceSymbol(piece), uci ?: @"?"];
@@ -3179,9 +2881,10 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         }
     }
     if ([detail containsString:@"CHECKMATE"]) text = [text stringByAppendingString:@" 🏆"];
+    else if (brilliant) text = [text stringByAppendingString:@" !!"];
     else if (aggressive) text = [text stringByAppendingString:@" ⚔"];
     self.hintLabel.text = text;
-    CH44DiagHint = [NSString stringWithFormat:@"hint:%@%@", uci ?: @"?", detail.length ? [@" " stringByAppendingString:detail] : @""];
+    CH44DiagHint = [NSString stringWithFormat:@"hint:%@%@", uci ?: @"?", diagDetail.length ? [@" " stringByAppendingString:diagDetail] : @""];
 
     if (!parsed || !recon || !self.window) return;
     UIView *src = [recon squareViewAtIndex:from];
@@ -3191,13 +2894,13 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     sp = [self.window convertPoint:sp fromWindow:nil];
     CGPoint dp = [dst convertPoint:CH44BoundsCenter(dst) toView:nil];
     dp = [self.window convertPoint:dp fromWindow:nil];
-    [self.arrowView setFromPoint:sp toPoint:dp aggressive:aggressive];
+    [self.arrowView setFromPoint:sp toPoint:dp aggressive:brilliant];
 }
 
-// Opponent threats (toggleable): red rings on the side-to-move's pieces
-// the opponent can capture next move, recomputed only on FEN change
-// (local movegen, no engine search — instant). A mate-in-1 threat gets
-// thick rings plus a warning in the status line.
+// Opponent threats (toggleable, v18): red attacker->victim arrows for the
+// side-to-move's pieces the opponent can capture next move, recomputed only
+// on FEN change (local movegen, no engine search — instant). A mate-in-1
+// threat gets brighter/thicker arrows plus a warning in the status line.
 - (void)updateThreatsForFEN:(NSString *)fen {
     if (!self.threatSwitch.on || !fen.length) return;
     if ([fen isEqualToString:self.threatFEN]) return;
@@ -3208,40 +2911,48 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         CH44DiagThreat = nil;
         return;
     }
-    NSArray<NSNumber *> *squares = [recon threatenedSquares];
+    // v18 screenshot style: a red arrow from EACH threatening opponent
+    // piece to the friendly piece it attacks (not just a ring on the victim).
+    NSMutableArray<NSArray<NSNumber *> *> *pairs = [[recon threatCapturePairs] mutableCopy];
     NSString *mate = [recon opponentMateThreatUCI];
-    NSMutableArray *pts = [NSMutableArray array];
-    for (NSNumber *n in squares) {
-        UIView *v = [recon squareViewAtIndex:n.intValue];
-        if (!v) continue;
-        CGPoint p = [v convertPoint:CH44BoundsCenter(v) toView:nil];
-        p = [self.window convertPoint:p fromWindow:nil];
-        [pts addObject:[NSValue valueWithCGPoint:p]];
-    }
     if (mate.length) {
         int mFrom = 0, mTo = 0; char mPromo = 0;
         if (CH44ParseUCI5(mate, &mFrom, &mTo, &mPromo)) {
-            UIView *v = [recon squareViewAtIndex:mTo];
-            if (v) {
-                CGPoint p = [v convertPoint:CH44BoundsCenter(v) toView:nil];
-                p = [self.window convertPoint:p fromWindow:nil];
-                [pts addObject:[NSValue valueWithCGPoint:p]];
+            BOOL hasMatePair = NO;
+            for (NSArray<NSNumber *> *pr in pairs) {
+                if ([pr[0] intValue] == mFrom && [pr[1] intValue] == mTo) { hasMatePair = YES; break; }
             }
+            if (!hasMatePair) [pairs insertObject:@[@(mFrom), @(mTo)] atIndex:0];
         }
     }
-    [self.arrowView setThreatPoints:pts mateThreat:mate.length > 0];
+    NSMutableArray<NSArray<NSValue *> *> *arrows = [NSMutableArray array];
+    for (NSArray<NSNumber *> *pr in pairs) {
+        if (arrows.count >= 24) break; // layer pool cap; pairs are pre-sorted by victim value
+        UIView *src = [recon squareViewAtIndex:[pr[0] intValue]];
+        UIView *dst = [recon squareViewAtIndex:[pr[1] intValue]];
+        if (!src || !dst) continue;
+        CGPoint sp = [src convertPoint:CH44BoundsCenter(src) toView:nil];
+        sp = [self.window convertPoint:sp fromWindow:nil];
+        CGPoint dp = [dst convertPoint:CH44BoundsCenter(dst) toView:nil];
+        dp = [self.window convertPoint:dp fromWindow:nil];
+        [arrows addObject:@[[NSValue valueWithCGPoint:sp], [NSValue valueWithCGPoint:dp]]];
+    }
+    [self.arrowView setThreatArrows:arrows mateThreat:mate.length > 0];
     if (mate.length) {
         CH44DiagThreat = [NSString stringWithFormat:@"threat: ⚠ opponent mates in 1: %@", mate];
-    } else if (squares.count) {
-        NSMutableArray *names = [NSMutableArray array];
-        for (NSNumber *n in squares) {
-            if (names.count >= 4) break;
-            int idx = n.intValue;
-            [names addObject:[NSString stringWithFormat:@"%@%c%c", CH44HintPieceSymbol([recon pieceAtSquareIndex:idx]), 'a' + idx % 8, '1' + idx / 8]];
-        }
-        CH44DiagThreat = [NSString stringWithFormat:@"threat: hangs %@ (%lu)", [names componentsJoinedByString:@" "], (unsigned long)squares.count];
     } else {
-        CH44DiagThreat = nil;
+        NSArray<NSNumber *> *squares = [recon threatenedSquares];
+        if (squares.count) {
+            NSMutableArray<NSString *> *names = [NSMutableArray array];
+            for (NSNumber *n in squares) {
+                if (names.count >= 4) break;
+                int idx = n.intValue;
+                [names addObject:[NSString stringWithFormat:@"%@%c%c", CH44HintPieceSymbol([recon pieceAtSquareIndex:idx]), 'a' + idx % 8, '1' + idx / 8]];
+            }
+            CH44DiagThreat = [NSString stringWithFormat:@"threat: hangs %@ (%lu)", [names componentsJoinedByString:@" "], (unsigned long)squares.count];
+        } else {
+            CH44DiagThreat = nil;
+        }
     }
 }
 

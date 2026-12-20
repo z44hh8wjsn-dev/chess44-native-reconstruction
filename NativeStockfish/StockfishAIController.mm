@@ -283,10 +283,21 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
 
 - (void)analyzeCurrentPositionWithMovetimeMs:(NSInteger)movetimeMs
                                   completion:(void (^)(NSString *, NSError *))completion {
-    void (^done)(NSString *, NSError *) = completion ?: ^(NSString *b, NSError *e) {};
+    void (^oldDone)(NSString *, NSError *) = completion ?: ^(NSString *b, NSError *e) {};
+    [self analyzeCurrentPositionWithMultipv:1 movetimeMs:movetimeMs
+                                 completion:^(NSString *best, NSArray *cands, NSError *error) {
+        (void)cands;
+        oldDone(best, error);
+    }];
+}
+
+- (void)analyzeCurrentPositionWithMultipv:(NSInteger)multipv
+                               movetimeMs:(NSInteger)movetimeMs
+                               completion:(void (^)(NSString *, NSArray<NSDictionary<NSString *, id> *> *, NSError *))completion {
+    void (^done)(NSString *, NSArray *, NSError *) = completion ?: ^(NSString *b, NSArray *c, NSError *e) {};
     dispatch_async(dispatch_get_main_queue(), ^{
         id<SFGameModel> model = self->_gameModel;
-        if (!model) { done(nil, [self hintErrorWithCode:-1 description:@"no game model attached"]); return; }
+        if (!model) { done(nil, nil, [self hintErrorWithCode:-1 description:@"no game model attached"]); return; }
 
         // Same hard offline-context guard as gameplay: hints never search online.
         switch (self->_context) {
@@ -295,12 +306,12 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
             case SFGameContextAnalysisBoard:
                 break;
             default:
-                done(nil, [self hintErrorWithCode:-2 description:@"hint refused: offline contexts only"]);
+                done(nil, nil, [self hintErrorWithCode:-2 description:@"hint refused: offline contexts only"]);
                 return;
         }
 
         if (self->_searchInFlight) {
-            done(nil, [NSError errorWithDomain:SFUCIClientErrorDomain code:SFUCIClientErrorEngineBusy
+            done(nil, nil, [NSError errorWithDomain:SFUCIClientErrorDomain code:SFUCIClientErrorEngineBusy
                                       userInfo:@{NSLocalizedDescriptionKey: @"engine busy with AI move"}]);
             return;
         }
@@ -311,10 +322,10 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
             [self->_engineClientInternal stopSearch];
         }
 
-        if ([model sf_isGameOver] || ![model sf_hasLegalMoves]) { done(nil, nil); return; } // mate/stalemate: no hint
+        if ([model sf_isGameOver] || ![model sf_hasLegalMoves]) { done(nil, nil, nil); return; } // mate/stalemate: no hint
 
         NSString *fen = [model sf_fenForCurrentPosition];
-        if (fen.length == 0) { done(nil, [self hintErrorWithCode:-3 description:@"model returned no FEN"]); return; }
+        if (fen.length == 0) { done(nil, nil, [self hintErrorWithCode:-3 description:@"model returned no FEN"]); return; }
 
         SFUCIOptions *uciOpts = [[SFUCIOptions alloc] init];
         uciOpts.depth = 0;                                        // movetime-bounded, predictable latency
@@ -324,6 +335,7 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
         uciOpts.elo = 2850;
         uciOpts.threads = 1;
         uciOpts.hashMB = 16;
+        uciOpts.multipv = MAX(1, multipv);
 
         NSUInteger generation = ++self->_analysisGeneration;
         self->_analysisInFlight = YES;
@@ -331,31 +343,48 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
         NSString *fenSnapshot = [fen copy];
         NSTimeInterval timeout = MAX(10.0, uciOpts.movetimeMs / 1000.0 + 8.0);
 
-        [self->_engineClientInternal requestBestMoveForFEN:fenSnapshot
-                                                   options:uciOpts
-                                                    newGame:NO
-                                                timeoutSeconds:timeout
-                                                    completion:^(NSString *bestmoveUCI, NSString *ponderUCI, NSError *error) {
-            (void)ponderUCI;
+        [self->_engineClientInternal requestAnalysisForFEN:fenSnapshot
+                                                    options:uciOpts
+                                                     newGame:NO
+                                                 timeoutSeconds:timeout
+                                                     completion:^(NSString *bestmoveUCI, NSArray<NSDictionary<NSString *, id> *> *candidates, NSError *error) {
             StockfishAIController *selfStrong = weakSelf;
             if (!selfStrong) return;
-            if (generation != selfStrong->_analysisGeneration) return; // superseded/cancelled: newer call owns state
+            if (generation != selfStrong->_analysisGeneration) return;
             selfStrong->_analysisInFlight = NO;
-            if (error) { done(nil, error); return; }
-            if (bestmoveUCI.length == 0) { done(nil, [selfStrong hintErrorWithCode:-4 description:@"empty engine reply"]); return; }
+            if (error) { done(nil, nil, error); return; }
+            if (bestmoveUCI.length == 0) { done(nil, nil, [selfStrong hintErrorWithCode:-4 description:@"empty engine reply"]); return; }
             const char *s = [bestmoveUCI UTF8String];
             if (strlen(s) < 4 || strlen(s) > 5 ||
                 !(s[0] >= 'a' && s[0] <= 'h') || !(s[1] >= '1' && s[1] <= '8') ||
                 !(s[2] >= 'a' && s[2] <= 'h') || !(s[3] >= '1' && s[3] <= '8')) {
-                done(nil, [selfStrong hintErrorWithCode:-5 description:@"malformed engine move"]);
+                done(nil, nil, [selfStrong hintErrorWithCode:-5 description:@"malformed engine move"]);
                 return;
             }
             NSArray<NSString *> *legal = [selfStrong->_gameModel sf_allLegalMovesLAN];
             if (legal != nil && ![legal containsObject:bestmoveUCI]) {
-                done(nil, [selfStrong hintErrorWithCode:-6 description:@"engine move not in legal moves"]);
+                done(nil, nil, [selfStrong hintErrorWithCode:-6 description:@"engine move not in legal moves"]);
                 return;
             }
-            done(bestmoveUCI, nil);
+            NSMutableArray<NSDictionary<NSString *, id> *> *filtered = [NSMutableArray array];
+            NSMutableSet<NSString *> *seenMoves = [NSMutableSet set];
+            for (NSDictionary<NSString *, id> *cand in candidates) {
+                NSString *mv = cand[@"move"];
+                if (![mv isKindOfClass:[NSString class]] || mv.length < 4 || mv.length > 5) continue;
+                const char *cs = [mv UTF8String];
+                if (!(cs[0] >= 'a' && cs[0] <= 'h') || !(cs[1] >= '1' && cs[1] <= '8') ||
+                    !(cs[2] >= 'a' && cs[2] <= 'h') || !(cs[3] >= '1' && cs[3] <= '8')) continue;
+                if (legal != nil && ![legal containsObject:mv]) continue;
+                if ([seenMoves containsObject:mv]) continue;
+                [seenMoves addObject:mv];
+                [filtered addObject:cand];
+            }
+            if (filtered.count == 0) {
+                NSDictionary *only = @{ @"move": bestmoveUCI, @"multipv": @1, @"depth": @0,
+                                       @"scoreCp": @0, @"mate": @0, @"normCp": @0, @"pv": bestmoveUCI };
+                filtered = [@[only] mutableCopy];
+            }
+            done(bestmoveUCI, filtered, nil);
         }];
     });
 }

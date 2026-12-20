@@ -34,11 +34,29 @@ typedef NS_ERROR_ENUM(SFUCIClientErrorDomain, SFUCIClientError) {
 @property (nonatomic) NSInteger depth;
 /// Search time in milliseconds, used when depth == 0. Default 1000.
 @property (nonatomic) NSInteger movetimeMs;
+/// UCI "MultiPV": how many principal variations the engine reports. Default 1
+/// (best move only). >1 enables candidate-score collection for analysis
+/// (brilliant-move hunting); each `info` line is parsed into a candidate.
+@property (nonatomic) NSInteger multipv;
 
 @end
 
 typedef void (^SFBestMoveCompletion)(NSString *_Nullable bestmoveUCI,
                                      NSString *_Nullable ponderUCI,
+                                     NSError *_Nullable error);
+
+/// Analysis completion: the best move plus every MultiPV candidate the engine
+/// reported, best-first. Each candidate is an NSDictionary with keys:
+///   @"move"    NSString  UCI move (first move of its PV)
+///   @"multipv" NSNumber  1-based engine ranking
+///   @"depth"   NSNumber  search depth the score came from
+///   @"scoreCp" NSNumber  centipawns from the side-to-move's POV (0 if mate)
+///   @"mate"    NSNumber  signed mate-in-N from side-to-move POV (0 if cp)
+///   @"normCp"  NSNumber  normalised cp-equivalent (mate1=+29900, mate2=+29800,
+///                        being mated in 1=-29900, ...; plain cp otherwise)
+///   @"pv"      NSString  full principal variation (space separated UCI)
+typedef void (^SFAnalysisCompletion)(NSString *_Nullable bestmoveUCI,
+                                     NSArray<NSDictionary<NSString *, id> *> *_Nullable candidates,
                                      NSError *_Nullable error);
 
 /// In-process Stockfish UCI client for iOS.
@@ -93,6 +111,15 @@ typedef void (^SFBestMoveCompletion)(NSString *_Nullable bestmoveUCI,
 /// A pending request (if any) completes with SFUCIClientErrorCancelled and
 /// the engine's eventual bestmove is drained.
 - (void)stopSearch;
+
+/// Like the best-move request but honours options.multipv and returns every
+/// ranked candidate with its score (see SFAnalysisCompletion). Exactly-once,
+/// main queue; same busy/drain semantics — one search at a time.
+- (void)requestAnalysisForFEN:(NSString *)fen
+                      options:(SFUCIOptions *)options
+                      newGame:(BOOL)newGame
+               timeoutSeconds:(NSTimeInterval)timeoutSeconds
+                   completion:(SFAnalysisCompletion)completion;
 
 /// Terminate the engine (UCI `quit`, threads joined, stdio restored).
 /// Idempotent; the client may be started again afterwards.
