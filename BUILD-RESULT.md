@@ -385,3 +385,33 @@ Implementation:
 - Hint pill clipping fixed: per-poll clamp keeps the pill fully inside the window at any button position; button now starts at width-170.
 Device test pending: panel-open screenshot (hint:/threat: lines incl. brilliant!! when applicable), panel-closed board (green arrow + red threat arrows alignment, pill visible), lag check. Do not press Chess.com Hint during the test.
 Build: commits e916ee9e (v18) + d44e41ed (compile fixes: typed block literals, block array-capture pointer alias, manager implementation restored after a bad surgical edit), build-tweak run 50626313232 SUCCESS, artifact Chess44Tweak-dylib id 17366411146 (79,157,716 B zip; Chess44Tweak.dylib 99,809,408 B). Title "Chess44 AI v18".
+
+## Chess44 AI v19 — crash fix + faster hint + screenshot arrows (BUILT)
+Device: v18 crashed the host app on launch/game entry. Exception:
+`-[__NSSingleObjectArrayI _attachmentRange]: unrecognized selector sent to instance`
+via Foundation/UIKitCore <- CH44ResolveGameDepth2 <- CH44GameInResponderChain <-
+-[CH44Manager poll] (0.4s NSTimer). Discovery exception escaping the timer killed Chess.com.
+Fixes in Tweak/CH44Tweak.mm (title "Chess44 AI v19"):
+- pollSafe wrapper (@try around poll) on the timer + settingsChanged; targeted @try
+  around pollCheap, CH44FindBoardView, CH44GameInResponderChain, context detection and
+  the FEN/hints/threats update in poll.
+- CH44ResolveGameDepth2 / CH44GameInResponderChain / CH44GameFromIvars bodies @try-wrapped;
+  object_getIvar in GameFromIvars now guarded; Foundation value objects
+  (NSArray/NSDictionary/NSString/NSNumber/NSSet/NSData/NSDate/NSValue/NSAttributedString/
+  NSError) skipped before any accessor send in GameFromObject/ResolveGameDepth2/GameFromIvars.
+- Signature guard (return '@', 4 args) before fenForCurrentPosition:flipped: cast send;
+  CH44HasUCIApply body @try-wrapped.
+Faster hint (user request): poll 0.4s -> 0.3s; stage-0 arrow 700ms single-PV ->
+300ms MultiPV-10 (brilliant shows immediately if obvious); deep brilliant hunt 6s -> 4.5s.
+Arrow restyle to the user's screenshot: thick solid block arrows (stroked polyline +
+triangle head, round joins, no rings), knight moves drawn as bent 2-segment arrows
+(vertical-first for mostly-vertical knight moves, e.g. Nf6 down to f4 then into e4)
+for BOTH the green hint arrow and red threat arrows.
+Status: BUILT — pushed as commit 8f2c04d3 (blob-sha verified 8158b276ed3ee489f7dcce30cbe630d0f1b45f43),
+build-tweak run 50628354669 SUCCESS, artifact Chess44Tweak-dylib id 17366931925 (79,160,205 B zip;
+Chess44Tweak.dylib 99,810,192 B, verified by zip central-directory parse). Non-tweak runs for the
+SHA were cancelled. User reports the v18 crash was RANDOM — consistent with discovery poking a
+different object graph per screen; v19 hardening covers the whole discovery path regardless.
+Device test pending: re-enter the screen that crashed several times (expect no crash now),
+bot + Play-in-Person either color: hint arrow ~0.5s after each move, bent knight arrows,
+thick red/green block arrows like the screenshot, pill unclipped, title "Chess44 AI v19".
