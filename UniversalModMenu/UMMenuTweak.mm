@@ -165,7 +165,7 @@ struct UMRegion { uint64_t addr; uint64_t size; };
 // our own address space.
 typedef kern_return_t (*UMRegionRecurse64Fn)(vm_map_t, vm_address_t *, vm_size_t *,
                                              natural_t *, vm_region_recurse_info_64_t,
-                                             mach_msg_type_number_t *);
+                                             mach_msg_type_number_t *, mach_port_t *);
 static UMRegionRecurse64Fn UMGetRecurse64(void) {
     static UMRegionRecurse64Fn fn = NULL;
     static BOOL tried = NO;
@@ -189,8 +189,9 @@ static void UMEnumRegionsRec(vm_map_t task, vm_address_t start, uint64_t endLimi
             natural_t d = depth;
             struct vm_region_submap_info_64 info;
             mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+            mach_port_t objectName = MACH_PORT_NULL;
             kern_return_t kr = recurse(task, &address, &size, &d,
-                                       (vm_region_recurse_info_64_t)&info, &cnt);
+                                       (vm_region_recurse_info_64_t)&info, &cnt, &objectName);
             if (kr != KERN_SUCCESS) break;
             if (size == 0) break;
             if (address >= endLimit) break;
@@ -217,8 +218,9 @@ static void UMEnumRegionsRec(vm_map_t task, vm_address_t start, uint64_t endLimi
         vm_size_t size = 0;
         struct vm_region_basic_info_64 info;
         mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t objectName = MACH_PORT_NULL;
         kern_return_t kr = vm_region_64(task, &address, &size, VM_REGION_BASIC_INFO_64,
-                                        (vm_region_info_t)&info, &cnt);
+                                        (vm_region_info_t)&info, &cnt, &objectName);
         if (kr != KERN_SUCCESS) break;
         if (size == 0) break;
         if (address >= endLimit) break;
