@@ -56,7 +56,7 @@ jobs:
               sub = "3" if pieces <= 3 else "4"
               fn = name + ".rtbw"
               dst = os.path.join("NativeStockfish/Tablebase/dl", fn)
-              r = subprocess.run(["curl", "-fsSL", "--max-time", "90", "-o", dst, BASE + sub + "/" + fn])
+              r = subprocess.run(["curl", "-fsSL", "--connect-timeout", "10", "--max-time", "30", "-o", dst, BASE + sub + "/" + fn])
               if r.returncode != 0 or not os.path.exists(dst):
                   print("skip (download failed):", fn)
                   continue
