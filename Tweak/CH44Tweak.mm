@@ -687,6 +687,7 @@ static BOOL CH44TapViaRecognizers(UIView *v) {
 }
 
 static NSString *CH44DiagTap = nil;
+static NSString *CH44DiagHint = nil;
 static NSString *CH44DiagIcon = nil;
 // CH44TapRecogCount is declared above CH44TapViaRecognizers.
 
@@ -704,5 +705,4 @@ static BOOL CH44TapSquare(UIView *v) {
 }
 
 // Reconstructed game state for SwiftUI bot/coach boards whose game object
-// is not reachable: FEN is rebuilt from square labels on every poll;
-// side-to-move/cast
+// is not reachable: FEN is rebuilt from square label

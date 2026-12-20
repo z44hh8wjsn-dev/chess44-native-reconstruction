@@ -49,7 +49,9 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
 
 @interface StockfishAIController () {
     NSUInteger _generation;       // advanced by cancel/terminate; stale replies dropped
+    NSUInteger _analysisGeneration; // hint-analysis token, independent of gameplay
     BOOL _searchInFlight;
+    BOOL _analysisInFlight;
     BOOL _hasLearnedBasis;
     SFSquareBasis _learnedBasis;
     SFUCIClient *_engineClientInternal; // backing ivar for readonly `engineClient`
@@ -87,6 +89,8 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
 
 - (void)terminateEngine {
     _generation++;                       // invalidate any in-flight reply
+    _analysisGeneration++;
+    _analysisInFlight = NO;
     _searchInFlight = NO;
     [_engineClientInternal stopSearch];
     [_engineClientInternal terminate];
@@ -94,6 +98,8 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
 
 - (void)cancelPendingMove {
     _generation++;                       // late bestmove (if any) is dropped
+    _analysisGeneration++;               // hint replies are dropped too
+    _analysisInFlight = NO;
     _searchInFlight = NO;
     [_engineClientInternal stopSearch];
 }
@@ -129,6 +135,7 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
     }
 
     if (_searchInFlight) return;                       // one AI move at a time
+    if (_analysisInFlight) return;                     // hint analysis owns the engine slot; glue re-notifies after it finishes
     if (_aiColors == SFColorOptionNone) return;        // AI controls neither side
     if ([model sf_isGameOver]) return;                 // result gate (glue-mapped)
     if (![model sf_hasLegalMoves]) return;             // mate/stalemate gate
@@ -259,6 +266,98 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
     if (!model) return NO;
     return [model sf_isValidMoveFromRank:(char)(sr - basis.rankBase) file:(char)(sf - basis.fileBase)
                                 destRank:(char)(dr - basis.rankBase)   file:(char)(df - basis.fileBase)];
+}
+
+- (NSError *)hintErrorWithCode:(NSInteger)code description:(NSString *)desc {
+    return [NSError errorWithDomain:@"Chess44HintErrorDomain" code:code
+                           userInfo:@{NSLocalizedDescriptionKey: desc ?: @"hint analysis failed"}];
+}
+
+- (void)cancelAnalysis {
+    _analysisGeneration++;               // late hint reply is dropped
+    if (_analysisInFlight) {
+        _analysisInFlight = NO;
+        [_engineClientInternal stopSearch];
+    }
+}
+
+- (void)analyzeCurrentPositionWithMovetimeMs:(NSInteger)movetimeMs
+                                  completion:(void (^)(NSString *, NSError *))completion {
+    void (^done)(NSString *, NSError *) = completion ?: ^(NSString *b, NSError *e) {};
+    dispatch_async(dispatch_get_main_queue(), ^{
+        id<SFGameModel> model = self->_gameModel;
+        if (!model) { done(nil, [self hintErrorWithCode:-1 description:@"no game model attached"]); return; }
+
+        // Same hard offline-context guard as gameplay: hints never search online.
+        switch (self->_context) {
+            case SFGameContextVsComputerOffline:
+            case SFGameContextPassAndPlay:
+            case SFGameContextAnalysisBoard:
+                break;
+            default:
+                done(nil, [self hintErrorWithCode:-2 description:@"hint refused: offline contexts only"]);
+                return;
+        }
+
+        if (self->_searchInFlight) {
+            done(nil, [NSError errorWithDomain:SFUCIClientErrorDomain code:SFUCIClientErrorEngineBusy
+                                      userInfo:@{NSLocalizedDescriptionKey: @"engine busy with AI move"}]);
+            return;
+        }
+        // Supersede any older hint: its late reply is drained by the client.
+        if (self->_analysisInFlight) {
+            self->_analysisGeneration++;
+            self->_analysisInFlight = NO;
+            [self->_engineClientInternal stopSearch];
+        }
+
+        if ([model sf_isGameOver] || ![model sf_hasLegalMoves]) { done(nil, nil); return; } // mate/stalemate: no hint
+
+        NSString *fen = [model sf_fenForCurrentPosition];
+        if (fen.length == 0) { done(nil, [self hintErrorWithCode:-3 description:@"model returned no FEN"]); return; }
+
+        SFUCIOptions *uciOpts = [[SFUCIOptions alloc] init];
+        uciOpts.depth = 0;                                        // movetime-bounded, predictable latency
+        uciOpts.movetimeMs = movetimeMs > 0 ? movetimeMs : 2000;
+        uciOpts.skillLevel = 20;                                  // full strength: "calculates extremely well"
+        uciOpts.limitStrength = NO;
+        uciOpts.elo = 2850;
+        uciOpts.threads = 1;
+        uciOpts.hashMB = 16;
+
+        NSUInteger generation = ++self->_analysisGeneration;
+        self->_analysisInFlight = YES;
+        __weak StockfishAIController *weakSelf = self;
+        NSString *fenSnapshot = [fen copy];
+        NSTimeInterval timeout = MAX(10.0, uciOpts.movetimeMs / 1000.0 + 8.0);
+
+        [self->_engineClientInternal requestBestMoveForFEN:fenSnapshot
+                                                   options:uciOpts
+                                                    newGame:NO
+                                                timeoutSeconds:timeout
+                                                    completion:^(NSString *bestmoveUCI, NSString *ponderUCI, NSError *error) {
+            (void)ponderUCI;
+            StockfishAIController *selfStrong = weakSelf;
+            if (!selfStrong) return;
+            if (generation != selfStrong->_analysisGeneration) return; // superseded/cancelled: newer call owns state
+            selfStrong->_analysisInFlight = NO;
+            if (error) { done(nil, error); return; }
+            if (bestmoveUCI.length == 0) { done(nil, [selfStrong hintErrorWithCode:-4 description:@"empty engine reply"]); return; }
+            const char *s = [bestmoveUCI UTF8String];
+            if (strlen(s) < 4 || strlen(s) > 5 ||
+                !(s[0] >= 'a' && s[0] <= 'h') || !(s[1] >= '1' && s[1] <= '8') ||
+                !(s[2] >= 'a' && s[2] <= 'h') || !(s[3] >= '1' && s[3] <= '8')) {
+                done(nil, [selfStrong hintErrorWithCode:-5 description:@"malformed engine move"]);
+                return;
+            }
+            NSArray<NSString *> *legal = [selfStrong->_gameModel sf_allLegalMovesLAN];
+            if (legal != nil && ![legal containsObject:bestmoveUCI]) {
+                done(nil, [selfStrong hintErrorWithCode:-6 description:@"engine move not in legal moves"]);
+                return;
+            }
+            done(bestmoveUCI, nil);
+        }];
+    });
 }
 
 @end

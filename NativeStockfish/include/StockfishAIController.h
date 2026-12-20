@@ -144,6 +144,20 @@ typedef NS_OPTIONS(NSInteger, SFColorOptions) {
 /// Abandon any pending AI move (generation-guarded: a late engine reply is dropped).
 - (void)cancelPendingMove;
 
+/// Coach/hint analysis: search the current position for the side to move
+/// WITHOUT applying anything (the human plays the suggested move).
+/// Same hard offline-context guard as gameplay; at most one search (AI or
+/// hint) owns the engine at a time — a busy engine completes with
+/// SFUCIClientErrorEngineBusy so the caller can retry on the next poll.
+/// Completion fires on the main queue; a superseded/cancelled analysis
+/// never completes.
+- (void)analyzeCurrentPositionWithMovetimeMs:(NSInteger)movetimeMs
+                                  completion:(void (^)(NSString *_Nullable bestmoveUCI, NSError *_Nullable error))completion;
+
+/// Abandon a pending hint analysis (late reply dropped); gameplay/plain
+/// searches already in flight are left running.
+- (void)cancelAnalysis;
+
 /// Cancel pending work and terminate the engine.
 - (void)terminateEngine;
 
