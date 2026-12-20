@@ -443,3 +443,34 @@ zip central-directory parse). Host run cancel raced (409, harmless); universal c
 Device test pending: bot/coach (Levy) + pass-and-play — instant arrow ~0.5s, deep verdict
 ~10s (status shows depthNN); Greek-gift/deflection/underpromo sac positions should earn !!;
 only-move positions earn !. Levy rematch mandatory.
+
+## Chess44 AI M1 (new) — gambits + tablebase plumbing + WDL + human-like + arrow-side fix (BUILT)
+Version renamed to M1 per user (supersedes the undelivered gambits-only M1 attempt, whose zip
+never reached the user; same version string reused).
+Features:
+- Gambit advisor (21 named gambits): user's list (Queen's, Marshall, Benko, Vienna, Evans,
+  King's, Smith-Morra, Danish, Albin, Scotch) + Blackmar-Diemer, Englund, Budapest, Latvian,
+  Elephant, Rousseau, Stafford, Halloween, From's, Cochrane, Urusov. Tabiya match -> gambit
+  move wins the arrow when engine-approved (top or within 80cp, not losing after), pill shows
+  short name, status shows full name + blurb + net sacrifice + eval/depth/win%.
+- Arrow-side fix: in bot/coach games the hint arrow + threat arrows are now suppressed while
+  the BOT is to move (user colour detected from board orientation: a1-vs-h8 screen height).
+  No more arrows for the opponent's move. Pass-and-play/analysis unchanged.
+- WDL: UCI_ShowWDL enabled; win/draw/loss parsed per candidate; status shows win%.
+- Human-like pick: at deep stage, among moves within 25cp of best, a forcing move
+  (capture/check/promotion) is preferred over a quiet engine shuffle ("human-like pick").
+- Endgame oracle (built-in perfect-play rules, always active): insufficient-material draws,
+  same-colour bishop draws, KQ/KR/KBN vs K wins, pawn-on-7th wins - shown in status.
+- Syzygy tablebase: SFUCIClient extracts embedded files to chess44-syzygy/ in temp dir and
+  sets SyzygyPath. CI downloads a capped (8MB) .rtbw subset from tablebase.sesse.net
+  (best effort, 30s/file cap, build never breaks). HONEST STATUS: the mirror is slow from
+  GitHub runners too; final dylib is only ~18KB larger than v20, so at most a couple of tiny
+  pawnless files embedded this run (job-log endpoint unreachable to confirm exact list).
+  WDL + oracle cover endgames meanwhile; plumbing activates automatically if a future CI
+  run pulls files.
+Build saga: commits 4b81b2ed (feature) -> 31dcd0f9 (curl caps) -> FAIL bracket in status
+lines -> 04b62007 fix -> FAIL fileSize scalar in SFUCIClient -> 7c331556 fix ->
+run 50635292731 SUCCESS. Artifact Chess44Tweak-dylib id 17370191271 (79,170,869 B zip;
+dylib 99,828,464 B by zip central-directory parse).
+Device test pending: bot/coach game as White AND as Black (arrow only on YOUR turn now),
+QGD/Evans/Marshall tabiyas for gambit labels, endgame (KQ vs K) for tablebase line + win%.
