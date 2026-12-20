@@ -1,0 +1,78 @@
+# Build the Universal Mod Menu tweak dylib (generic GameGuardian/iOSGod-style
+# memory value editor for locally owned games/apps, injected via
+# LiveContainer TweakLoader or direct injection into your own IPA copy).
+#
+# Single-file ObjC++ tweak (UniversalModMenu/UMMenuTweak.mm), arm64,
+# iOS 17.0+. Ad-hoc signed to reserve the LC_CODE_SIGNATURE slot for
+# on-device re-signing (LiveContainer / AltStore / Sideloadly), exactly
+# like build-tweak.yml. No game binary or assets are involved.
+
+name: Build Universal Mod Menu dylib
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          sw_vers
+          xcodebuild -version
+          clang --version | head -2
+
+      - name: Compile UniversalModMenu.dylib (arm64, iOS 17.0)
+        run: |
+          set -o pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          echo "SDK: $SDK"
+          clang++ \
+            -target arm64-apple-ios17.0 \
+            -isysroot "$SDK" \
+            -O2 -std=c++17 -fobjc-arc \
+            -dynamiclib \
+            -install_name @rpath/UniversalModMenu.dylib \
+            -o UniversalModMenu.dylib \
+            UniversalModMenu/UMMenuTweak.mm \
+            -framework Foundation -framework UIKit \
+            -framework CoreGraphics -framework QuartzCore \
+            2>&1 | tee universal-build.log
+          ls -lh UniversalModMenu.dylib
+
+      - name: Ad-hoc sign dylib (reserve signature slot for on-device re-signing)
+        run: |
+          set -o pipefail
+          xcrun codesign --force --sign - --timestamp=none UniversalModMenu.dylib 2>&1 | tee sign.log
+          xcrun codesign --verify UniversalModMenu.dylib && echo "adhoc signature OK" | tee -a sign.log
+
+      - name: Verify dylib
+        run: |
+          set -o pipefail
+          file UniversalModMenu.dylib | tee universal-verify.log
+          lipo -info UniversalModMenu.dylib | tee -a universal-verify.log
+          otool -L UniversalModMenu.dylib | tee -a universal-verify.log
+          xcrun codesign -dvv UniversalModMenu.dylib 2>&1 | head -12 | tee -a universal-verify.log
+          nm -gU UniversalModMenu.dylib 2>/dev/null | grep -E "UMManager|UMEngine" | head -20 | tee -a universal-verify.log || true
+          test -s UniversalModMenu.dylib
+
+      - name: Upload mod menu dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UniversalModMenu-dylib
+          if-no-files-found: error
+          path: UniversalModMenu.dylib
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: universal-build-logs
+          if-no-files-found: ignore
+          path: |
+            universal-build.log
+            universal-verify.log
