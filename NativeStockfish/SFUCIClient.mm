@@ -432,7 +432,7 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
                 NSString *fp = [dir stringByAppendingPathComponent:[NSString stringWithUTF8String:kCH44TablebaseFiles[i].name]];
                 NSData *data = [NSData dataWithBytesNoCopy:(void *)kCH44TablebaseFiles[i].data length:kCH44TablebaseFiles[i].len freeWhenDone:NO];
                 NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:fp error:nil];
-                if (!attrs || [attrs.fileSize unsignedLongLongValue] != data.length) {
+                if (!attrs || attrs.fileSize != data.length) {
                     [data writeToFile:fp atomically:YES];
                 }
             }
