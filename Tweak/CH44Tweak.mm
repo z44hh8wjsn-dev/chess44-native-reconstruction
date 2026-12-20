@@ -767,6 +767,7 @@ static BOOL CH44TapViaRecognizers(UIView *v) {
 static NSString *CH44DiagTap = nil;
 static NSString *CH44DiagHint = nil;
 static NSString *CH44DiagThreat = nil;
+static NSString *CH44DiagEndgame = nil;
 static NSString *CH44DiagIcon = nil;
 // CH44TapRecogCount is declared above CH44TapViaRecognizers.
 
@@ -815,6 +816,7 @@ static BOOL CH44TapSquare(UIView *v) {
 - (NSArray<NSArray<NSNumber *> *> *)threatCapturePairs;
 - (NSDictionary *)brilliantInfoForUCI:(NSString *)uci;
 - (NSArray<NSDictionary<NSString *, id> *> *)gambitOffersAtCurrentPosition;
+- (NSString *)endgameOracleDetail;
 - (NSString *)opponentMateThreatUCI;
 - (BOOL)applyUCIMove:(NSString *)uci;
 @end
@@ -1121,6 +1123,57 @@ static BOOL CH44ParseUCI5(NSString *uci, int *fromOut, int *toOut, char *promoOu
 // sacrifice !!. Returns nil when neither applies; otherwise a dictionary:
 //   sacrifice (BOOL), underpromotion (BOOL), netCp (NSNumber, mover material
 //   change after the exchange above; <= -80 for a sacrifice), offeredCp.
+- (NSString *)endgameOracleDetail {
+    if (!_boardReady) return nil;
+    (void)[self currentFEN];
+    const char *s = _boardStr.UTF8String;
+    if (!s) return nil;
+    int total = 0;
+    char others[16];
+    int nOthers = 0;
+    for (int i = 0; i < 64; i++) {
+        char c = s[i];
+        if (c == '.') continue;
+        total++;
+        char up = toupper((unsigned char)c);
+        if (up != 'K' && nOthers < 16) others[nOthers++] = c;
+    }
+    if (total > 5) return nil;
+    if (nOthers == 1) {
+        char a = others[0];
+        BOOL aw = isupper((unsigned char)a) != 0;
+        char upa = toupper((unsigned char)a);
+        if (upa == 'B' || upa == 'N') return @"tablebase: insufficient material - drawn";
+        if (upa == 'Q') return aw ? @"tablebase: KQ vs K - WIN" : @"tablebase: K vs KQ - WIN for opponent";
+        if (upa == 'R') return aw ? @"tablebase: KR vs K - WIN" : @"tablebase: K vs KR - WIN for opponent";
+        if (upa == 'P') {
+            for (int i = 0; i < 64; i++) if (s[i] == a) {
+                int rank = i / 8, file = i % 8;
+                if (file == 0 || file == 7) break;
+                if ((aw && rank == 6) || (!aw && rank == 1)) return @"tablebase: pawn on 7th vs K - WIN";
+            }
+        }
+        return nil;
+    }
+    if (nOthers == 2) {
+        char a = others[0], b = others[1];
+        BOOL aWhite = isupper((unsigned char)a) != 0, bWhite = isupper((unsigned char)b) != 0;
+        char ua = toupper((unsigned char)a), ub = toupper((unsigned char)b);
+        if (aWhite != bWhite && ua == 'B' && ub == 'B') {
+            int colA = -1, colB = -1;
+            for (int i = 0; i < 64; i++) {
+                if (s[i] == a && colA < 0) colA = (i % 8 + i / 8) % 2;
+                if (s[i] == b && colB < 0) colB = (i % 8 + i / 8) % 2;
+            }
+            if (colA >= 0 && colA == colB) return @"tablebase: same-colour bishops - drawn";
+            return nil;
+        }
+        if (aWhite == bWhite && ((ua == 'B' && ub == 'N') || (ua == 'N' && ub == 'B')))
+            return aWhite ? @"tablebase: KBN vs K - WIN" : @"tablebase: K vs KBN - WIN for opponent";
+    }
+    return nil;
+}
+
 - (NSArray<NSDictionary<NSString *, id> *> *)gambitOffersAtCurrentPosition {
     if (!_boardReady) return @[];
     (void)[self currentFEN];
@@ -2912,6 +2965,8 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 @property (nonatomic, strong) UISwitch *threatSwitch;
 @property (nonatomic, strong) NSString *threatFEN;
 @property (nonatomic, assign) NSInteger hintStage; // 0 quick pending, 1 deep pending, 2 done
+@property (nonatomic, assign) BOOL userSideKnown;
+@property (nonatomic, assign) BOOL userSideWhite;
 @property (nonatomic, assign) NSUInteger hintToken;
 @property (nonatomic, assign) BOOL analyzing;
 @property (nonatomic, strong) UILabel *statusLabel;
@@ -2939,6 +2994,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 - (BOOL)pollCheap;
 - (void)cancelHints;
 - (void)updateHintsForFEN:(NSString *)fen;
+- (BOOL)isOpponentTurnInBotGame:(NSString *)fen;
 - (void)startHintAnalysisForFEN:(NSString *)fen movetimeMs:(NSInteger)movetimeMs stage:(NSInteger)stage;
 - (void)drawHintForUCI:(NSString *)uci brilliant:(BOOL)brilliant great:(BOOL)great gambitShort:(NSString *)gambitShort extraDetail:(NSString *)extraDetail;
 - (NSDictionary *)brilliantChoiceForCandidates:(NSArray<NSDictionary<NSString *, id> *> *)candidates bestmove:(NSString *)bestmove;
@@ -3266,6 +3322,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 
 - (void)teardownController {
     [self cancelHints];
+    self.userSideKnown = NO;
     if (self.controller) {
         [self.controller cancelPendingMove];
         [self.controller terminateEngine];
@@ -3413,7 +3470,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     } @catch (id e) {}
     NSString *rej = self.controller.lastRejectionReason;
     NSString *state = self.analyzing ? @"Calculating brilliant move…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
-    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @""]];
+    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @"", CH44DiagEndgame ? [NSString stringWithFormat:@"\n%@", CH44DiagEndgame] : @""];
 }
 // Cheap live-game poll (v14 lag fix): no view-tree walks, no discovery
 // scans, no diagnostics. Validates the cached board is still on screen
@@ -3436,7 +3493,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     [self updateThreatsForFEN:fen]; // the human plays the suggested move themselves
     NSString *rej = self.controller.lastRejectionReason;
     NSString *state = self.analyzing ? @"Calculating brilliant move…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
-    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @""]];
+    [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @"", CH44DiagEndgame ? [NSString stringWithFormat:@"\n%@", CH44DiagEndgame] : @""];
     return YES;
 }
 
@@ -3450,6 +3507,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     if (self.arrowView) [self.arrowView clearThreats];
     self.threatFEN = nil;
     CH44DiagThreat = nil;
+    CH44DiagEndgame = nil;
     if (self.hintLabel) self.hintLabel.text = @"Hint: …";
     CH44DiagHint = nil;
 }
@@ -3460,8 +3518,42 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 // (v20: 10s MultiPV-15 extreme hunt, movetime-
 // bounded depth hunt for the fastest forced mate / most brilliant move)
 // and redraw with the refined best move. The human plays in between.
+- (BOOL)isOpponentTurnInBotGame:(NSString *)fen {
+    if (self.context != SFGameContextVsComputerOffline || !fen.length) return NO;
+    if (!self.userSideKnown) {
+        CH44ReconstructedModel *recon = [self.gameObj isKindOfClass:[CH44ReconstructedModel class]] ? (CH44ReconstructedModel *)self.gameObj : nil;
+        UIView *a1 = recon ? [recon squareViewAtIndex:0] : nil;
+        UIView *h8 = recon ? [recon squareViewAtIndex:63] : nil;
+        if (a1 && h8) {
+            @try {
+                CGPoint c1 = [a1 convertPoint:CH44BoundsCenter(a1) toView:nil];
+                CGPoint c8 = [h8 convertPoint:CH44BoundsCenter(h8) toView:nil];
+                if (fabs(c1.y - c8.y) > 20) {
+                    self.userSideWhite = c1.y > c8.y;
+                    self.userSideKnown = YES;
+                }
+            } @catch (id e) {}
+        }
+    }
+    if (!self.userSideKnown) return NO;
+    NSArray *parts = [fen componentsSeparatedByString:@" "];
+    if (parts.count < 2) return NO;
+    BOOL whiteToMove = [parts[1] isEqualToString:@"w"];
+    return whiteToMove != self.userSideWhite;
+}
+
 - (void)updateHintsForFEN:(NSString *)fen {
-    if (!fen.length || !self.controller || self.analyzing) return;
+    if (!fen.length || !self.controller) return;
+    CH44ReconstructedModel *reconNow = [self.gameObj isKindOfClass:[CH44ReconstructedModel class]] ? (CH44ReconstructedModel *)self.gameObj : nil;
+    CH44DiagEndgame = reconNow ? [reconNow endgameOracleDetail] : nil;
+    if ([self isOpponentTurnInBotGame:fen]) {
+        self.hintFEN = nil; self.hintStage = 0;
+        if (self.arrowView) [self.arrowView clearArrow];
+        if (self.hintLabel) self.hintLabel.text = @"Hint: …";
+        CH44DiagHint = nil;
+        return;
+    }
+    if (self.analyzing) return;
     if ([fen isEqualToString:self.hintFEN]) {
         if (self.hintStage == 0) {
             [self startHintAnalysisForFEN:fen movetimeMs:300 stage:0];
@@ -3598,6 +3690,8 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         else [gParts addObject:[NSString stringWithFormat:@"%+ldcp", (long)gNorm]];
         NSInteger gDepth = [gcand[@"depth"] integerValue];
         if (gDepth > 0) [gParts addObject:[NSString stringWithFormat:@"depth%ld", (long)gDepth]];
+        id gwObj = gcand[@"win"];
+        if (gwObj) [gParts addObject:[NSString stringWithFormat:@"win%ld%%", (long)([gwObj integerValue] / 10)]];
         if (gLoss > 0) [gParts addObject:[NSString stringWithFormat:@"-%ldcp vs best", (long)gLoss]];
         return @{ @"move": gmove, @"brilliant": @(gSac), @"great": @NO, @"gambitShort": g[@"short"], @"detail": [gParts componentsJoinedByString:@" \u00b7 "] };
     }
@@ -3626,8 +3720,36 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         else [parts addObject:[NSString stringWithFormat:@"%+ldcp", (long)candNorm]];
         NSInteger candDepth = [cand[@"depth"] integerValue];
         if (candDepth > 0) [parts addObject:[NSString stringWithFormat:@"depth%ld", (long)candDepth]];
+        id wObj = cand[@"win"];
+        if (wObj) [parts addObject:[NSString stringWithFormat:@"win%ld%%", (long)([wObj integerValue] / 10)]];
         if (loss > 0) [parts addObject:[NSString stringWithFormat:@"-%ldcp vs best", (long)loss]];
         return @{ @"move": move, @"brilliant": @YES, @"great": @NO, @"gambitShort": @"", @"detail": [parts componentsJoinedByString:@" · "] };
+    }
+    // Human-like pick (M1): among near-equal top moves, prefer the forcing
+    // move a human spots first (capture/check/promotion) over a quiet
+    // engine shuffle — still within 25cp of the deep-search best.
+    for (NSDictionary<NSString *, id> *cand in candidates) {
+        NSString *move = cand[@"move"];
+        if (![move isKindOfClass:[NSString class]] || move.length < 4) continue;
+        if ([move isEqualToString:bestmove]) continue;
+        NSInteger candNorm = [cand[@"normCp"] integerValue];
+        NSInteger candMate = [cand[@"mate"] integerValue];
+        if (candMate < 0) continue;
+        NSInteger loss = bestNorm - candNorm;
+        if (loss < 0 || loss > 25) continue;
+        if (!(candMate > 0 || candNorm >= -150)) continue;
+        NSString *hd = [recon hintDetailForUCI:move];
+        if (![hd containsString:@"capture"] && ![hd containsString:@"check"] && ![hd containsString:@"promote"]) continue;
+        NSMutableArray<NSString *> *hParts = [NSMutableArray array];
+        [hParts addObject:@"human-like pick"];
+        if (hd.length) [hParts addObject:hd];
+        if (candMate > 0) [hParts addObject:[NSString stringWithFormat:@"mate in %ld", (long)candMate]];
+        else [hParts addObject:[NSString stringWithFormat:@"%+ldcp", (long)candNorm]];
+        NSInteger candDepthH = [cand[@"depth"] integerValue];
+        if (candDepthH > 0) [hParts addObject:[NSString stringWithFormat:@"depth%ld", (long)candDepthH]];
+        id hwObj = cand[@"win"];
+        if (hwObj) [hParts addObject:[NSString stringWithFormat:@"win%ld%%", (long)([hwObj integerValue] / 10)]];
+        return @{ @"move": move, @"brilliant": @NO, @"great": @NO, @"gambitShort": @"", @"detail": [hParts componentsJoinedByString:@" · "] };
     }
     // Great (Chess.com Classification V2): the only good move — critical to
     // the game. Detected by a big evaluation gap to the runner-up candidate.
@@ -3647,6 +3769,8 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     if (bestMate > 0) [dParts addObject:[NSString stringWithFormat:@"mate in %ld", (long)bestMate]];
     else [dParts addObject:[NSString stringWithFormat:@"%+ldcp", (long)bestNorm]];
     if (bestDepth > 0) [dParts addObject:[NSString stringWithFormat:@"depth%ld", (long)bestDepth]];
+    id bwObj = bestCand[@"win"];
+    if (bwObj) [dParts addObject:[NSString stringWithFormat:@"win%ld%%", (long)([bwObj integerValue] / 10)]];
     for (NSDictionary<NSString *, id> *g in gambits) {
         if ([g[@"uci"] isEqualToString:bestmove]) continue;
         for (NSDictionary<NSString *, id> *cand in candidates) {
@@ -3708,6 +3832,12 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 - (void)updateThreatsForFEN:(NSString *)fen {
     if (!self.threatSwitch.on || !fen.length) return;
     if ([fen isEqualToString:self.threatFEN]) return;
+    if ([self isOpponentTurnInBotGame:fen]) {
+        self.threatFEN = [fen copy];
+        [self.arrowView clearThreats];
+        CH44DiagThreat = nil;
+        return;
+    }
     self.threatFEN = [fen copy];
     CH44ReconstructedModel *recon = [self.gameObj isKindOfClass:[CH44ReconstructedModel class]] ? (CH44ReconstructedModel *)self.gameObj : nil;
     if (!recon || !self.window) {

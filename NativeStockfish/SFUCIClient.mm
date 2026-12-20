@@ -27,6 +27,13 @@
 
 #import "SFUCIClient.h"
 
+#if __has_include("Tablebase/CH44TBData.h")
+#import "Tablebase/CH44TBData.h"
+#define CH44_HAS_TB 1
+#else
+#define CH44_HAS_TB 0
+#endif
+
 #include <unistd.h>
 #include <fcntl.h>
 #include <thread>
@@ -413,11 +420,37 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
     }
 }
 
+- (NSString *)tablebaseDirectoryPath {
+    static NSString *path = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+#if CH44_HAS_TB
+        if (kCH44TablebaseFileCount > 0) {
+            NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"chess44-syzygy"];
+            [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+            for (NSUInteger i = 0; i < kCH44TablebaseFileCount; i++) {
+                NSString *fp = [dir stringByAppendingPathComponent:[NSString stringWithUTF8String:kCH44TablebaseFiles[i].name]];
+                NSData *data = [NSData dataWithBytesNoCopy:(void *)kCH44TablebaseFiles[i].data length:kCH44TablebaseFiles[i].len freeWhenDone:NO];
+                NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:fp error:nil];
+                if (!attrs || [attrs.fileSize unsignedLongLongValue] != data.length) {
+                    [data writeToFile:fp atomically:YES];
+                }
+            }
+            path = dir;
+        }
+#endif
+    });
+    return path;
+}
+
 - (void)sendOptions:(SFUCIOptions *)options {
     if (!options) options = [[SFUCIOptions alloc] init];
     [self sendCommand:[NSString stringWithFormat:@"setoption name Threads value %ld", (long)MAX(1, options.threads)]];
     [self sendCommand:[NSString stringWithFormat:@"setoption name Hash value %ld", (long)MAX(1, options.hashMB)]];
     [self sendCommand:[NSString stringWithFormat:@"setoption name MultiPV value %ld", (long)MAX(1, options.multipv)]];
+    [self sendCommand:@"setoption name UCI_ShowWDL value true"];
+    NSString *tbPath = [self tablebaseDirectoryPath];
+    if (tbPath.length) [self sendCommand:[NSString stringWithFormat:@"setoption name SyzygyPath value %@", tbPath]];
     [self sendCommand:@"setoption name UCI_AnalyseMode value false"];
     if (options.limitStrength) {
         [self sendCommand:@"setoption name UCI_LimitStrength value true"];
@@ -491,7 +524,8 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
     if ([t containsString:@"lowerbound"] || [t containsString:@"upperbound"]) return;
     NSArray<NSString *> *tok = [t componentsSeparatedByString:@" "];
     NSInteger depth = 0, rank = 0, scoreCp = 0, mate = 0;
-    BOOL isMate = NO, sawScore = NO;
+    NSInteger win = -1, drawv = -1, lossv = -1;
+    BOOL isMate = NO, sawScore = NO, sawWdl = NO;
     NSString *firstMove = nil;
     NSMutableArray<NSString *> *pv = [NSMutableArray array];
     for (NSUInteger i = 0; i < tok.count; i++) {
@@ -502,6 +536,11 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
             sawScore = YES;
             if ([tok[i + 1] isEqualToString:@"mate"]) { isMate = YES; mate = [tok[i + 2] integerValue]; }
             else scoreCp = [tok[i + 2] integerValue];
+        } else if ([w isEqualToString:@"wdl"] && i + 3 < tok.count) {
+            sawWdl = YES;
+            win = [tok[i + 1] integerValue];
+            drawv = [tok[i + 2] integerValue];
+            lossv = [tok[i + 3] integerValue];
         } else if ([w isEqualToString:@"pv"]) {
             for (NSUInteger j = i + 1; j < tok.count; j++) {
                 if (tok[j].length) [pv addObject:tok[j]];
@@ -512,13 +551,18 @@ static void SFRunEngineLoop(int inReadFd, int outWriteFd, int savedInFd, int sav
     if (rank < 1 || !sawScore || pv.count == 0) return;
     firstMove = pv[0];
     NSInteger normCp = isMate ? (mate > 0 ? 30000 - mate * 100 : (mate < 0 ? -30000 + (-mate) * 100 : 0)) : scoreCp;
-    NSDictionary *cand = @{ @"move": firstMove,
+    NSMutableDictionary *cand = [@{ @"move": firstMove,
                             @"multipv": @(rank),
                             @"depth": @(depth),
                             @"scoreCp": @(isMate ? 0 : scoreCp),
                             @"mate": @(isMate ? mate : 0),
                             @"normCp": @(normCp),
-                            @"pv": [pv componentsJoinedByString:@" "] };
+                            @"pv": [pv componentsJoinedByString:@" "] } mutableCopy];
+    if (sawWdl) {
+        cand[@"win"] = @(win);
+        cand[@"draw"] = @(drawv);
+        cand[@"loss"] = @(lossv);
+    }
     [_cond lock];
     if (!_candidatesByMultipv) _candidatesByMultipv = [NSMutableDictionary dictionary];
     NSDictionary *prev = _candidatesByMultipv[@(rank)];

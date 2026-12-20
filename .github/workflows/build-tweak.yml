@@ -40,6 +40,52 @@ jobs:
           lipo -info NativeStockfish/StockfishLib/libstockfish.a
           nm -C NativeStockfish/StockfishLib/libstockfish.a 2>/dev/null | grep -m1 "Stockfish::UCIEngine::loop" | tee engine-symbol.log || true
 
+      - name: Fetch Syzygy tablebase subset (best effort, capped 8MB)
+        continue-on-error: true
+        run: |
+          mkdir -p NativeStockfish/Tablebase/dl
+          python3 - <<'PY'
+          import os, subprocess
+          BASE = "https://tablebase.sesse.net/syzygy/files/"
+          NAMES = ["KQvK","KRvK","KBvK","KNvK","KRPvK","KBPvK","KNPvK","KQPvK","KQvKB","KRvKB","KQvKN","KRvKN","KBNvK","KBBvK","KQvKR","KRvKR"]
+          CAP = 8 * 1024 * 1024
+          kept = []
+          total = 0
+          for name in NAMES:
+              pieces = len(name) - 1
+              sub = "3" if pieces <= 3 else "4"
+              fn = name + ".rtbw"
+              dst = os.path.join("NativeStockfish/Tablebase/dl", fn)
+              r = subprocess.run(["curl", "-fsSL", "--max-time", "90", "-o", dst, BASE + sub + "/" + fn])
+              if r.returncode != 0 or not os.path.exists(dst):
+                  print("skip (download failed):", fn)
+                  continue
+              size = os.path.getsize(dst)
+              if size < 1000:
+                  print("skip (too small):", fn, size)
+                  continue
+              if total + size > CAP:
+                  print("skip (over cap):", fn, size)
+                  continue
+              total += size
+              kept.append(fn)
+              print("keep:", fn, size)
+          print("tablebase kept:", kept, "total bytes:", total)
+          out_path = "NativeStockfish/Tablebase/CH44TBData.h"
+          with open(out_path, "w") as out:
+              out.write("#pragma once\n")
+              out.write("static const struct { const char *name; const unsigned char *data; unsigned int len; } kCH44TablebaseFiles[] = {\n")
+              for i, fn in enumerate(kept):
+                  data = open(os.path.join("NativeStockfish/Tablebase/dl", fn), "rb").read()
+                  var = "kTB_file_" + str(i)
+                  out.write("static const unsigned char " + var + "[] = {" + ",".join(str(b) for b in data) + "};\n")
+                  out.write('{"' + fn + '", ' + var + ', ' + str(len(data)) + "},\n")
+              out.write("};\n")
+              out.write("static const unsigned int kCH44TablebaseFileCount = " + str(len(kept)) + ";\n")
+          print("wrote", out_path, os.path.getsize(out_path))
+          PY
+          ls -lh NativeStockfish/Tablebase/ || true
+
       - name: Compile Chess44Tweak.dylib (arm64, iOS 17.0)
         run: |
           set -o pipefail
