@@ -1351,7 +1351,7 @@ static NSString *CH44HexAt(id obj, ptrdiff_t off, NSUInteger len) {
     NSUInteger sz = class_getInstanceSize([obj class]);
     if ((NSUInteger)off >= sz) return @"-";
     if (len > sz - (NSUInteger)off) len = sz - (NSUInteger)off;
-    const uint8_t *p = (const uint8_t *)obj + off;
+    const uint8_t *p = (const uint8_t *)(__bridge void *)obj + off;
     NSMutableString *s = [NSMutableString stringWithCapacity:len * 3];
     for (NSUInteger i = 0; i < len; i++) {
         if (i) [s appendString:@" "];
