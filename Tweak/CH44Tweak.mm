@@ -78,6 +78,16 @@ static BOOL CH44BoolCall(id target, SEL sel) {
 
 static BOOL CH44IsKind(id obj, Class cls) { return cls && obj && [obj isKindOfClass:cls]; }
 
+// Foundation value objects (collections/strings/numbers) are never game
+// facades; discovery must not send accessors to them (v19 crash fix — a
+// __NSSingleObjectArrayI hop deep in the responder chain was being poked).
+static BOOL CH44IsFoundationValue(id v);
+
+static BOOL CH44IsKnightSquares(int from, int to) {
+    int df = abs(from % 8 - to % 8), dr = abs(from / 8 - to / 8);
+    return (df == 1 && dr == 2) || (df == 2 && dr == 1);
+}
+
 static BOOL CH44LooksLikeUCI(NSString *s) {
     if (![s isKindOfClass:[NSString class]] || s.length < 4 || s.length > 5) return NO;
     const char *c = s.UTF8String;
@@ -192,16 +202,18 @@ static NSArray *CH44SquareApplySelectors(void) {
 
 static BOOL CH44HasUCIApply(id obj) {
     if (!obj) return NO;
-    for (NSString *n in CH44UCIApplySelectors()) {
-        SEL sel = NSSelectorFromString(n);
-        NSMethodSignature *sig = CH44Sig(obj, sel);
-        if (sig && sig.numberOfArguments == 3 && CH44ArgTypeIs(obj, sel, 2, '@')) return YES;
-    }
-    for (NSString *n in CH44SquareApplySelectors()) {
-        SEL sel = NSSelectorFromString(n);
-        NSMethodSignature *sig = CH44Sig(obj, sel);
-        if (sig && sig.numberOfArguments == 4 && CH44ArgTypeIs(obj, sel, 2, '@')) return YES;
-    }
+    @try {
+        for (NSString *n in CH44UCIApplySelectors()) {
+            SEL sel = NSSelectorFromString(n);
+            NSMethodSignature *sig = CH44Sig(obj, sel);
+            if (sig && sig.numberOfArguments == 3 && CH44ArgTypeIs(obj, sel, 2, '@')) return YES;
+        }
+        for (NSString *n in CH44SquareApplySelectors()) {
+            SEL sel = NSSelectorFromString(n);
+            NSMethodSignature *sig = CH44Sig(obj, sel);
+            if (sig && sig.numberOfArguments == 4 && CH44ArgTypeIs(obj, sel, 2, '@')) return YES;
+        }
+    } @catch (id e) { return NO; }
     return NO;
 }
 
@@ -223,7 +235,8 @@ static NSString *CH44FENFromObject(id obj) {
     if (!obj) return nil;
     @try {
         SEL flipped = NSSelectorFromString(@"fenForCurrentPosition:flipped:");
-        if ([obj respondsToSelector:flipped]) {
+        NSMethodSignature *fsig = CH44Sig(obj, flipped);
+        if (fsig && fsig.numberOfArguments == 4 && fsig.methodReturnType && fsig.methodReturnType[0] == '@') {
             id fen = ((id (*)(id, SEL, BOOL, BOOL))objc_msgSend)(obj, flipped, NO, NO);
             if ([fen isKindOfClass:[NSString class]] && CH44LooksLikeFEN((NSString *)fen)) return (NSString *)fen;
         }
@@ -1475,6 +1488,7 @@ static BOOL CH44ParseUCI5(NSString *uci, int *fromOut, int *toOut, char *promoOu
 // on screen, so discovery does not rely on CHBoardView alone.
 static id CH44GameFromObject(id obj) {
     if (!obj) return nil;
+    @try { if (CH44IsFoundationValue(obj)) return nil; } @catch (id e) { return nil; }
     Class gameCls = NSClassFromString(@"CHGame");
     if (gameCls && [obj isKindOfClass:gameCls]) return obj;
     // ObjC accessors reach the CHGame/ObjC-era boards; the expanded list
@@ -1496,11 +1510,13 @@ static id CH44GameFromObject(id obj) {
     // Game-shaped facade: the object itself serves a FEN and either a
     // legal-move list or a UCI apply entry point (CHBoardView, Swift
     // board view-models and board containers all fit this shape).
+    @try {
     if (CH44FENFromObject(obj) &&
         (CH44LegalMovesFromObject(obj) != nil || CH44HasUCIApply(obj) ||
          [obj respondsToSelector:NSSelectorFromString(@"allLegalMoves")])) {
         return obj;
     }
+    } @catch (id e) {}
     return nil;
 }
 
@@ -1536,6 +1552,8 @@ static BOOL CH44IvarIsObjectEncoded(const char *type) {
 
 static id CH44GameFromIvars(id obj) {
     if (!obj || [CH44IvarScanned containsObject:obj]) return nil;
+    @try { if (CH44IsFoundationValue(obj)) return nil; } @catch (id e) { return nil; }
+    @try {
     [CH44IvarScanned addObject:obj];
     Class gameCls = NSClassFromString(@"CHGame");
     SEL fenSel = NSSelectorFromString(@"fenForCurrentPosition:flipped:");
@@ -1560,8 +1578,10 @@ static id CH44GameFromIvars(id obj) {
             // ivars (e.g. BOOL _gameOver, int _gameMode) would return a
             // garbage pointer and crash on the next message send.
             if (!type || !CH44IvarIsObjectEncoded(type)) continue;
-            id val = object_getIvar(obj, iv);
+            id val = nil;
+            @try { val = object_getIvar(obj, iv); } @catch (id e) { continue; }
             if (!val) continue;
+            @try { if (CH44IsFoundationValue(val)) continue; } @catch (id e) { continue; }
             @try {
                 if (gameCls && [val isKindOfClass:gameCls]) return val;
                 if (CH44FENFromObject(val)) return val;
@@ -1570,6 +1590,7 @@ static id CH44GameFromIvars(id obj) {
         free(ivars);
         cls = class_getSuperclass(cls);
     }
+    } @catch (id e) {}
     return nil;
 }
 
@@ -1653,6 +1674,15 @@ static id CH44FindViewModel(id vc) {
     return CH44ObjectCall(vc, NSSelectorFromString(@"viewModel"));
 }
 
+static BOOL CH44IsFoundationValue(id v) {
+    if (!v) return NO;
+    return [v isKindOfClass:[NSString class]] || [v isKindOfClass:[NSArray class]] ||
+           [v isKindOfClass:[NSDictionary class]] || [v isKindOfClass:[NSSet class]] ||
+           [v isKindOfClass:[NSData class]] || [v isKindOfClass:[NSNumber class]] ||
+           [v isKindOfClass:[NSDate class]] || [v isKindOfClass:[NSValue class]] ||
+           [v isKindOfClass:[NSAttributedString class]] || [v isKindOfClass:[NSError class]];
+}
+
 // Objects whose ivars cannot plausibly lead anywhere new (value types,
 // collections, views/layers): still FEN-checked by the caller, just not
 // deep-scanned themselves.
@@ -1667,6 +1697,8 @@ static BOOL CH44IsLeafOnly(id v) {
 
 static id CH44ResolveGameDepth2(id obj) {
     if (!obj) return nil;
+    @try { if (CH44IsFoundationValue(obj)) return nil; } @catch (id e) { return nil; }
+    @try {
     if (!CH44DeepScanned) CH44DeepScanned = [NSMutableSet set];
     if ([CH44DeepScanned containsObject:obj]) return nil;
     [CH44DeepScanned addObject:obj];
@@ -1680,6 +1712,7 @@ static id CH44ResolveGameDepth2(id obj) {
     for (NSString *name in accNames) {
         id v = CH44ObjectCall(obj, NSSelectorFromString(name));
         if (!v || [CH44DeepScanned containsObject:v]) continue;
+        if (CH44IsFoundationValue(v)) continue;
         [CH44DeepScanned addObject:v];
         g = CH44GameFromObject(v);
         if (g) { CH44DiagGameVia = @"accessor"; return g; }
@@ -1692,6 +1725,7 @@ static id CH44ResolveGameDepth2(id obj) {
     for (id val in CH44ObjectIvarValues(obj, 2, 48)) {
         if ([CH44DeepScanned containsObject:val]) continue;
         [CH44DeepScanned addObject:val];
+        if (CH44IsFoundationValue(val)) continue;
         g = CH44GameFromObject(val);
         if (g) { CH44DiagGameVia = @"ivar"; return g; }
         if (CH44IsLeafOnly(val)) continue;
@@ -1704,6 +1738,7 @@ static id CH44ResolveGameDepth2(id obj) {
             if (g) { CH44DiagGameVia = @"ivar-leaf"; return g; }
         }
     }
+    } @catch (id e) { return nil; }
     return nil;
 }
 
@@ -1711,6 +1746,7 @@ static id CH44GameInResponderChain(id start) {
     id r = start;
     BOOL first = YES;
     while (r) {
+        @try {
         id g = CH44GameFromObject(r);
         if (g) return g;
         NSString *clsName = NSStringFromClass([r class]);
@@ -1728,8 +1764,11 @@ static id CH44GameInResponderChain(id start) {
             g = CH44GameFromIvars(r);
             if (g) return g;
         }
+        } @catch (id e) {
+            // A throwing hop/object must never escape and kill the host app.
+        }
         first = NO;
-        r = [r nextResponder];
+        @try { r = [r nextResponder]; } @catch (id e) { r = nil; }
     }
     return nil;
 }
@@ -2556,6 +2595,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 @property (nonatomic, strong) CAShapeLayer *ring2Layer;
 @property (nonatomic, strong) NSMutableArray<CAShapeLayer *> *threatLayers;
 - (void)setFromPoint:(CGPoint)p1 toPoint:(CGPoint)p2 aggressive:(BOOL)aggr;
+- (void)setFromPoint:(CGPoint)p1 toPoint:(CGPoint)p2 knight:(BOOL)knight aggressive:(BOOL)aggr;
 - (void)setThreatPoints:(NSArray<NSValue *> *)points mateThreat:(BOOL)mate;
 - (void)setThreatArrows:(NSArray<NSArray<NSValue *> *> *)arrows mateThreat:(BOOL)mate;
 - (void)clearThreats;
@@ -2611,31 +2651,74 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     return path;
 }
 
+// Polyline block arrow (v19, screenshot style): the shaft is a thick
+// stroked polyline (round joins) and the head a filled triangle, both in
+// the layer colour — one solid arrow. Knight moves pass three points
+// (src, elbow, dst) so the arrow bends like Chess.com's.
+- (CGPathRef)arrowPathThroughPoints:(NSArray<NSValue *> *)pts headLen:(CGFloat)headLen headHalf:(CGFloat)headHalf {
+    if (pts.count < 2) return NULL;
+    CGPoint p2 = [pts.lastObject CGPointValue];
+    CGPoint lp = [pts[pts.count - 2] CGPointValue];
+    CGFloat hx = p2.x - lp.x, hy = p2.y - lp.y;
+    CGFloat hl = hypot(hx, hy);
+    if (hl < 8) return NULL;
+    CGFloat ux = hx / hl, uy = hy / hl;
+    CGFloat px = -uy, py = ux;
+    CGPoint hb = CGPointMake(p2.x - ux * headLen, p2.y - uy * headLen);
+    NSMutableArray<NSValue *> *line = [pts mutableCopy];
+    CGPoint q1 = [line[0] CGPointValue];
+    CGPoint q2 = [line[1] CGPointValue];
+    CGFloat sdx = q2.x - q1.x, sdy = q2.y - q1.y;
+    CGFloat slen = hypot(sdx, sdy);
+    if (slen > 16) {
+        line[0] = [NSValue valueWithCGPoint:CGPointMake(q1.x + sdx / slen * 12, q1.y + sdy / slen * 12)];
+    }
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPoint start = [line[0] CGPointValue];
+    CGPathMoveToPoint(path, NULL, start.x, start.y);
+    for (NSUInteger i = 1; i < line.count; i++) {
+        CGPoint p = [line[i] CGPointValue];
+        if (i == line.count - 1) p = hb;
+        CGPathAddLineToPoint(path, NULL, p.x, p.y);
+    }
+    CGPathMoveToPoint(path, NULL, hb.x + px * headHalf, hb.y + py * headHalf);
+    CGPathAddLineToPoint(path, NULL, p2.x, p2.y);
+    CGPathAddLineToPoint(path, NULL, hb.x - px * headHalf, hb.y - py * headHalf);
+    CGPathCloseSubpath(path);
+    return path;
+}
+
+// Bent knight arrow: elbow at (srcX,dstY) for mostly-vertical moves
+// (screenshot: Nf6 down to f4, then left into e4), else (dstX,srcY).
+- (NSArray<NSValue *> *)arrowPointsFrom:(CGPoint)p1 to:(CGPoint)p2 knight:(BOOL)knight {
+    if (!knight) return @[[NSValue valueWithCGPoint:p1], [NSValue valueWithCGPoint:p2]];
+    CGPoint mid = (fabs(p2.y - p1.y) >= fabs(p2.x - p1.x)) ? CGPointMake(p1.x, p2.y) : CGPointMake(p2.x, p1.y);
+    return @[[NSValue valueWithCGPoint:p1], [NSValue valueWithCGPoint:mid], [NSValue valueWithCGPoint:p2]];
+}
+
 // Hint arrow. The aggr parameter now means brilliant (v18): the green arrow
 // always shows the best-or-brilliant recommendation; brilliant moves get a
 // brighter cyan-green + thicker shaft. Green in every case (the screenshot
 // style); captures/checks no longer recolour it.
 - (void)setFromPoint:(CGPoint)p1 toPoint:(CGPoint)p2 aggressive:(BOOL)aggr {
+    [self setFromPoint:p1 toPoint:p2 knight:NO aggressive:aggr];
+}
+// Thick solid block arrow (v19 screenshot style): no rings — the shaft
+// starts at the moving piece and the head lands on the target square.
+- (void)setFromPoint:(CGPoint)p1 toPoint:(CGPoint)p2 knight:(BOOL)knight aggressive:(BOOL)aggr {
     UIColor *col = aggr ? [UIColor colorWithRed:0.05 green:0.95 blue:0.55 alpha:0.97]
                         : [UIColor colorWithRed:0.25 green:0.90 blue:0.35 alpha:0.95];
-    CGPathRef path = [self arrowPathFrom:p1 to:p2 shaftHalf:(aggr ? 6.0 : 4.5) headLen:19 headHalf:(aggr ? 13.0 : 11.0)];
+    CGFloat shaft = aggr ? 8.0 : 6.5;
+    CGPathRef path = [self arrowPathThroughPoints:[self arrowPointsFrom:p1 to:p2 knight:knight] headLen:(aggr ? 27 : 24) headHalf:(aggr ? 16 : 14)];
     _arrowLayer.path = path;
     if (path) CGPathRelease(path);
     _arrowLayer.fillColor = col.CGColor;
     _arrowLayer.strokeColor = col.CGColor;
-    _arrowLayer.lineWidth = 1;
+    _arrowLayer.lineWidth = shaft * 2;
+    _arrowLayer.lineCap = kCALineCapRound;
     _arrowLayer.lineJoin = kCALineJoinRound;
-    for (CAShapeLayer *ring in @[_ring1Layer, _ring2Layer]) {
-        ring.strokeColor = col.CGColor;
-        ring.fillColor = [UIColor colorWithRed:0 green:0 blue:0 alpha:0.18].CGColor;
-        ring.lineWidth = 4;
-    }
-    CGPathRef rp1 = CGPathCreateWithEllipseInRect(CGRectMake(p1.x - 17, p1.y - 17, 34, 34), NULL);
-    _ring1Layer.path = rp1;
-    CGPathRelease(rp1);
-    CGPathRef rp2 = CGPathCreateWithEllipseInRect(CGRectMake(p2.x - 19, p2.y - 19, 38, 38), NULL);
-    _ring2Layer.path = rp2;
-    CGPathRelease(rp2);
+    _ring1Layer.path = NULL;
+    _ring2Layer.path = NULL;
     self.hidden = NO;
 }
 - (void)setThreatPoints:(NSArray<NSValue *> *)points mateThreat:(BOOL)mate {
@@ -2666,17 +2749,21 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     UIColor *col = mate ? [UIColor colorWithRed:1.0 green:0.08 blue:0.08 alpha:0.97]
                         : [UIColor colorWithRed:1.0 green:0.30 blue:0.16 alpha:0.92];
     NSUInteger n = MIN(arrows.count, self.threatLayers.count);
+    CGFloat shaft = mate ? 7.5 : 6.0;
     for (NSUInteger i = 0; i < self.threatLayers.count; i++) {
         CAShapeLayer *l = self.threatLayers[i];
         if (i < n) {
             CGPoint fp = [arrows[i][0] CGPointValue];
             CGPoint tp = [arrows[i][1] CGPointValue];
-            CGPathRef path = [self arrowPathFrom:fp to:tp shaftHalf:(mate ? 6.0 : 4.5) headLen:(mate ? 21 : 18) headHalf:(mate ? 13.0 : 11.0)];
+            BOOL knight = NO;
+            if (arrows[i].count > 2) { id kv = arrows[i][2]; knight = [kv boolValue]; }
+            CGPathRef path = [self arrowPathThroughPoints:[self arrowPointsFrom:fp to:tp knight:knight] headLen:(mate ? 25 : 22) headHalf:(mate ? 15 : 13)];
             l.path = path;
             if (path) CGPathRelease(path);
             l.fillColor = col.CGColor;
             l.strokeColor = col.CGColor;
-            l.lineWidth = 1;
+            l.lineWidth = shaft * 2;
+            l.lineCap = kCALineCapRound;
             l.lineJoin = kCALineJoinRound;
         } else {
             l.path = NULL;
@@ -2901,7 +2988,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 
     CGFloat pw = panel.frame.size.width;
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, pw - 40, 24)];
-    title.text = @"Chess44 AI v18";
+    title.text = @"Chess44 AI v19";
     title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     title.textColor = [UIColor labelColor];
     [clip addSubview:title];
@@ -2968,7 +3055,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         if (w != window && w.windowLevel == UIWindowLevelNormal) { [w makeKeyWindow]; break; }
     }
 
-    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.4 target:self selector:@selector(poll) userInfo:nil repeats:YES];
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.3 target:self selector:@selector(pollSafe) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];
     [self poll];
 }
@@ -3085,12 +3172,17 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     } else {
         self.threatFEN = nil; // redraw on next poll
     }
-    [self poll];
+    [self pollSafe];
 }
 - (void)setStatus:(NSString *)text {
     if (![self.statusLabel.text isEqualToString:text]) self.statusLabel.text = text;
 }
 
+- (void)pollSafe {
+    // Last line of defence (v19 crash fix): discovery pokes arbitrary app
+    // objects; no exception may ever escape the timer and kill the host app.
+    @try { [self poll]; } @catch (id e) {}
+}
 - (void)poll {
     NSTimeInterval now = CACurrentMediaTime();
     // v17 visibility guard: LiveContainer can resize/reposition the guest
@@ -3128,24 +3220,28 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     // which cost visible frame drops. The cheap path revalidates the cached
     // board/context and only reads the position.
     if (self.gameObj && self.controller && self.boardView && self.adapter) {
-        if ([self pollCheap]) return;
+        BOOL cheapOK = NO;
+        @try { cheapOK = [self pollCheap]; } @catch (id e) { cheapOK = NO; }
+        if (cheapOK) return;
         [self teardownController];
         self.gameObj = nil;
         self.boardView = nil;
     }
     if (self.lastFullDiscovery > 0 && now - self.lastFullDiscovery < 1.2) return; // throttle expensive rediscovery
     self.lastFullDiscovery = now;
-    id board = CH44FindBoardView();
+    id board = nil;
+    @try { board = CH44FindBoardView(); } @catch (id e) { board = nil; }
     if (!board) {
         if (self.controller || self.gameObj) [self teardownController];
         self.boardView = nil; self.gameObj = nil;
-        [self setStatus:[NSString stringWithFormat:@"No game board found. v10 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"No game board found. v19 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
     }
     self.boardView = board;
-    id game = CH44GameInResponderChain(board);
+    id game = nil;
+    @try { game = CH44GameInResponderChain(board); } @catch (id e) { game = nil; }
     if (!game) {
         // SwiftUI bot boards: reconstruct the position from the square
         // views' accessibility labels and play through them directly.
@@ -3157,7 +3253,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         }
     }
     if (!game) {
-        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v10 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. v19 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
@@ -3168,7 +3264,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         [self teardownController];
         self.gameObj = game;
         NSString *detail = nil;
-        self.context = CH44ContextForBoard(board, &detail);
+        @try { self.context = CH44ContextForBoard(board, &detail); } @catch (id e) { self.context = SFGameContextUnknown; }
         self.contextDetail = detail;
         if (self.context == SFGameContextOnlineLiveOrDaily || self.context == SFGameContextUnknown) {
             [self setStatus:[NSString stringWithFormat:@"%@\nHints are only available offline.", detail ?: @"Unsupported context."]];
@@ -3195,10 +3291,12 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 
     // v18: no auto-play — the human makes every move. The controller exists
     // only to run hint/brilliant analysis for the side to move.
+    @try {
     NSString *fen = [self.adapter sf_fenForCurrentPosition];
     if (fen.length > 0) self.lastFEN = fen;
     if (fen.length > 0) [self updateHintsForFEN:fen];
     if (fen.length > 0) [self updateThreatsForFEN:fen];
+    } @catch (id e) {}
     NSString *rej = self.controller.lastRejectionReason;
     NSString *state = self.analyzing ? @"Calculating brilliant move…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
     [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @""]];
@@ -3243,17 +3341,18 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 }
 
 // Hint state machine, called every poll with the live FEN. New position:
-// clear the old arrow and search quick (0.7s) so the arrow appears almost
-// immediately; when that lands, search maximum strength (4s, movetime-
+// clear the old arrow and search quick (v19: 300ms MultiPV-10) so the arrow
+// appears almost immediately; when that lands, search maximum strength
+// (4.5s, movetime-
 // bounded depth hunt for the fastest forced mate / most brilliant move)
 // and redraw with the refined best move. The human plays in between.
 - (void)updateHintsForFEN:(NSString *)fen {
     if (!fen.length || !self.controller || self.analyzing) return;
     if ([fen isEqualToString:self.hintFEN]) {
         if (self.hintStage == 0) {
-            [self startHintAnalysisForFEN:fen movetimeMs:700 stage:0];
+            [self startHintAnalysisForFEN:fen movetimeMs:300 stage:0];
         } else if (self.hintStage == 1) {
-            [self startHintAnalysisForFEN:fen movetimeMs:6000 stage:1];
+            [self startHintAnalysisForFEN:fen movetimeMs:4500 stage:1];
         }
         return; // stage 2 = deep result already shown for this position
     }
@@ -3262,7 +3361,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     [self.arrowView clearArrow];
     self.hintLabel.text = @"Hint: …";
     CH44DiagHint = nil;
-    [self startHintAnalysisForFEN:fen movetimeMs:700 stage:0];
+    [self startHintAnalysisForFEN:fen movetimeMs:300 stage:0];
 }
 
 - (void)startHintAnalysisForFEN:(NSString *)fen movetimeMs:(NSInteger)movetimeMs stage:(NSInteger)stage {
@@ -3272,9 +3371,11 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     self.analyzing = YES;
     __weak CH44Manager *weakSelf = self;
     if (stage == 0) {
-        // Quick arrow first (0.7s, single PV) so the best move shows almost
-        // immediately; the brilliant hunt (stage 1) then refines it.
-        [controller analyzeCurrentPositionWithMovetimeMs:700 completion:^(NSString *bestmoveUCI, NSError *error) {
+        // Quick arrow first (v19 faster hint: 300ms MultiPV-10) so the best
+        // move shows almost immediately — and if a sound sacrifice is already
+        // obvious at this depth it shows as brilliant right away. The deep
+        // hunt (stage 1) then confirms/refines it.
+        [controller analyzeCurrentPositionWithMultipv:10 movetimeMs:300 completion:^(NSString *bestmoveUCI, NSArray<NSDictionary<NSString *, id> *> *candidates, NSError *error) {
             CH44Manager *s = weakSelf;
             if (!s || token != s.hintToken || controller != s.controller) return;
             s.analyzing = NO;
@@ -3294,9 +3395,11 @@ static CGPoint CH44BoundsCenter(UIView *v) {
                 }
                 return;
             }
-            [s drawHintForUCI:bestmoveUCI brilliant:NO extraDetail:nil];
+            NSDictionary *choice0 = [s brilliantChoiceForCandidates:candidates bestmove:bestmoveUCI];
+            NSString *chosen0 = choice0[@"move"];
+            [s drawHintForUCI:chosen0.length ? chosen0 : bestmoveUCI brilliant:[choice0[@"brilliant"] boolValue] extraDetail:[choice0[@"detail"] length] ? choice0[@"detail"] : nil];
             s.hintStage = 1;
-            [s startHintAnalysisForFEN:fen movetimeMs:6000 stage:1]; // brilliant hunt
+            [s startHintAnalysisForFEN:fen movetimeMs:4500 stage:1]; // brilliant hunt
         }];
         return;
     }
@@ -3304,7 +3407,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     // ranked candidate is classified locally (sound sacrifice / underpromo)
     // and the best qualifying one wins the green arrow. It takes its time
     // on purpose (user: take time, no rush) — the quick arrow stays up.
-    [controller analyzeCurrentPositionWithMultipv:10 movetimeMs:(movetimeMs > 0 ? movetimeMs : 6000) completion:^(NSString *bestmoveUCI, NSArray<NSDictionary<NSString *, id> *> *candidates, NSError *error) {
+    [controller analyzeCurrentPositionWithMultipv:10 movetimeMs:(movetimeMs > 0 ? movetimeMs : 4500) completion:^(NSString *bestmoveUCI, NSArray<NSDictionary<NSString *, id> *> *candidates, NSError *error) {
         CH44Manager *s = weakSelf;
         if (!s || token != s.hintToken || controller != s.controller) return;
         s.analyzing = NO;
@@ -3422,7 +3525,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     sp = [self.window convertPoint:sp fromWindow:nil];
     CGPoint dp = [dst convertPoint:CH44BoundsCenter(dst) toView:nil];
     dp = [self.window convertPoint:dp fromWindow:nil];
-    [self.arrowView setFromPoint:sp toPoint:dp aggressive:brilliant];
+    [self.arrowView setFromPoint:sp toPoint:dp knight:CH44IsKnightSquares(from, to) aggressive:brilliant];
 }
 
 // Opponent threats (toggleable, v18): red attacker->victim arrows for the
@@ -3456,14 +3559,15 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     NSMutableArray<NSArray<NSValue *> *> *arrows = [NSMutableArray array];
     for (NSArray<NSNumber *> *pr in pairs) {
         if (arrows.count >= 24) break; // layer pool cap; pairs are pre-sorted by victim value
-        UIView *src = [recon squareViewAtIndex:[pr[0] intValue]];
-        UIView *dst = [recon squareViewAtIndex:[pr[1] intValue]];
+        int fi = [pr[0] intValue], ti = [pr[1] intValue];
+        UIView *src = [recon squareViewAtIndex:fi];
+        UIView *dst = [recon squareViewAtIndex:ti];
         if (!src || !dst) continue;
         CGPoint sp = [src convertPoint:CH44BoundsCenter(src) toView:nil];
         sp = [self.window convertPoint:sp fromWindow:nil];
         CGPoint dp = [dst convertPoint:CH44BoundsCenter(dst) toView:nil];
         dp = [self.window convertPoint:dp fromWindow:nil];
-        [arrows addObject:@[[NSValue valueWithCGPoint:sp], [NSValue valueWithCGPoint:dp]]];
+        [arrows addObject:@[[NSValue valueWithCGPoint:sp], [NSValue valueWithCGPoint:dp], @(CH44IsKnightSquares(fi, ti))]];
     }
     [self.arrowView setThreatArrows:arrows mateThreat:mate.length > 0];
     if (mate.length) {
