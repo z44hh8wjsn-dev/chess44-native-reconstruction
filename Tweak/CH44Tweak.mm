@@ -3246,6 +3246,8 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 @property (nonatomic, assign) BOOL engineStarted;
 @property (nonatomic, strong) NSString *contextDetail;
 @property (nonatomic, strong) UIButton *floatButton;
+@property (nonatomic, strong) CALayer *bubbleOrbLayer;
+@property (nonatomic, strong) CALayer *panelClipLayer;
 @property (nonatomic, assign) CGPoint dragStartCenter;
 @property (nonatomic, assign) CGPoint dragStartLocation;
 @property (nonatomic, assign) BOOL dragMoved;
@@ -3337,20 +3339,51 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     [btnGlass addSubview:btnBlur];
     UIView *btnWash = [[UIView alloc] initWithFrame:btnGlass.bounds];
     btnWash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    btnWash.backgroundColor = [[UIColor systemGreenColor] colorWithAlphaComponent:0.35];
+    btnWash.backgroundColor = [[UIColor systemGrayColor] colorWithAlphaComponent:0.18]; // M1.2 grey vibe
     [btnGlass addSubview:btnWash];
     [btnGlass addSubview:CH44SheenView(btnGlass.bounds)];
+    // Siri-like orb (M1.2): a slowly rotating blue/purple/pink gradient
+    // ring behind the gold icon, breathing opacity — pure CALayer
+    // animation, zero poll/main-thread cost (no lag regression).
+    CAGradientLayer *orb = [[CAGradientLayer alloc] init];
+    orb.colors = @[(id)[[UIColor systemBlueColor] colorWithAlphaComponent:0.85].CGColor,
+                   (id)[[UIColor systemPurpleColor] colorWithAlphaComponent:0.85].CGColor,
+                   (id)[[UIColor systemPinkColor] colorWithAlphaComponent:0.85].CGColor,
+                   (id)[[UIColor systemOrangeColor] colorWithAlphaComponent:0.75].CGColor,
+                   (id)[[UIColor systemBlueColor] colorWithAlphaComponent:0.85].CGColor];
+    orb.startPoint = CGPointMake(0.0, 0.0);
+    orb.endPoint = CGPointMake(1.0, 1.0);
+    orb.frame = CGRectMake(-14, -14, floatBtn.bounds.size.width + 28, floatBtn.bounds.size.height + 28);
+    orb.cornerRadius = (floatBtn.bounds.size.width + 28) / 2.0;
+    orb.opacity = 0.55;
+    [btnGlass.layer addSublayer:orb];
+    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    spin.fromValue = @0;
+    spin.toValue = @(2.0 * M_PI);
+    spin.duration = 10.0;
+    spin.repeatCount = HUGE_VALF;
+    spin.removedOnCompletion = NO;
+    [orb addAnimation:spin forKey:@"siriSpin"];
+    CABasicAnimation *breathe = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    breathe.fromValue = @0.45;
+    breathe.toValue = @0.72;
+    breathe.duration = 2.8;
+    breathe.autoreverses = YES;
+    breathe.repeatCount = HUGE_VALF;
+    breathe.removedOnCompletion = NO;
+    [orb addAnimation:breathe forKey:@"siriBreathe"];
+    self.bubbleOrbLayer = orb;
     [floatBtn addSubview:btnGlass];
     [floatBtn sendSubviewToBack:btnGlass];
     // User's gold flower-of-life artwork replaces the "AI" text (same image
     // as the Universal Mod Menu button), circular-clipped on the image view
     // so the button layer's shadow stays unclipped.
     UIImage *iconImg = CH44IconImage();
-    UIImageView *iconView = [[UIImageView alloc] initWithFrame:floatBtn.bounds];
+    UIImageView *iconView = [[UIImageView alloc] initWithFrame:CGRectInset(floatBtn.bounds, 10, 10)]; // M1.2: inset so the Siri orb ring shows around the gold
     iconView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     iconView.contentMode = UIViewContentModeScaleAspectFill;
     iconView.image = iconImg;
-    iconView.layer.cornerRadius = floatBtn.bounds.size.width / 2.0;
+    iconView.layer.cornerRadius = iconView.bounds.size.width / 2.0;
     iconView.layer.masksToBounds = YES;
     iconView.userInteractionEnabled = NO;
     [floatBtn addSubview:iconView];
@@ -3409,6 +3442,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     clip.layer.masksToBounds = YES;
     clip.layer.borderWidth = 0.5;
     clip.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35].CGColor;
+    self.panelClipLayer = clip.layer; // M1.2 morph: corner radius animates capsule -> card
     [panel addSubview:clip];
     UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
     blur.frame = clip.bounds;
@@ -3423,7 +3457,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 
     CGFloat pw = panel.frame.size.width;
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, pw - 40, 24)];
-    title.text = @"Chess44 AI M1.1";
+    title.text = @"Chess44 AI M1.2";
     title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     title.textColor = [UIColor labelColor];
     [clip addSubview:title];
@@ -3549,30 +3583,37 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         return;
     }
     if (self.panelOpen) {
-        // Morph: spring out of the button into the panel, settle at rest.
+        // Apple-style morph (M1.2): the panel starts as a capsule the size
+        // of the Siri bubble at the button, then springs out into the
+        // liquid-glass card (corner radius capsule -> 28pt as it grows).
         CGPoint target = self.panelRestCenter;
         if (CGPointEqualToPoint(target, CGPointZero)) target = panel.center;
+        CGFloat capsule = MIN(panel.bounds.size.width, panel.bounds.size.height) / 2.0;
         panel.hidden = NO;
         panel.center = btn.center;
-        panel.transform = CGAffineTransformMakeScale(0.82, 0.82);
+        panel.transform = CGAffineTransformMakeScale(0.18, 0.18);
         panel.alpha = 0;
+        if (self.panelClipLayer) self.panelClipLayer.cornerRadius = capsule;
         [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.6
                             options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                          animations:^{
             panel.center = target;
             panel.transform = CGAffineTransformIdentity;
             panel.alpha = 1;
+            if (self.panelClipLayer) self.panelClipLayer.cornerRadius = 28;
             btn.alpha = 0.45;
             btn.transform = CGAffineTransformMakeScale(0.85, 0.85);
         } completion:nil];
     } else {
-        // Morph back: shrink into the button, fade out, restore.
+        // Morph back into the bubble: shrink + re-capsulise into the button.
         CGPoint btnCenter = btn.center;
+        CGFloat capsule = MIN(panel.bounds.size.width, panel.bounds.size.height) / 2.0;
         [UIView animateWithDuration:0.32 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                          animations:^{
             panel.center = btnCenter;
-            panel.transform = CGAffineTransformMakeScale(0.82, 0.82);
+            panel.transform = CGAffineTransformMakeScale(0.18, 0.18);
             panel.alpha = 0;
+            if (self.panelClipLayer) self.panelClipLayer.cornerRadius = capsule;
             btn.alpha = 1;
             btn.transform = CGAffineTransformIdentity;
         } completion:^(BOOL finished) {
@@ -3580,6 +3621,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
             panel.hidden = YES;
             panel.transform = CGAffineTransformIdentity;
             panel.alpha = 1;
+            if (self.panelClipLayer) self.panelClipLayer.cornerRadius = 28;
             panel.center = self.panelRestCenter;
         }];
     }
@@ -3670,7 +3712,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     if (!board) {
         if (self.controller || self.gameObj) [self teardownController];
         self.boardView = nil; self.gameObj = nil;
-        [self setStatus:[NSString stringWithFormat:@"No game board found. M1.1 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"No game board found. M1.2 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
@@ -3689,7 +3731,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         }
     }
     if (!game) {
-        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. M1.1 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. M1.2 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
