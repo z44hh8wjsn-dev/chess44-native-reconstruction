@@ -811,6 +811,7 @@ static BOOL CH44TapSquare(UIView *v) {
 - (UIView *)squareViewAtIndex:(int)idx;
 - (char)hintPieceForUCI:(NSString *)uci;
 - (NSString *)hintDetailForUCI:(NSString *)uci;
+- (NSString *)techniqueDetailForUCI:(NSString *)uci;
 - (char)pieceAtSquareIndex:(int)idx;
 - (NSArray<NSNumber *> *)threatenedSquares;
 - (NSArray<NSArray<NSNumber *> *> *)threatCapturePairs;
@@ -1045,6 +1046,270 @@ static BOOL CH44ParseUCI5(NSString *uci, int *fromOut, int *toOut, char *promoOu
     if (mate) [parts addObject:@"CHECKMATE"];
     else if (check) [parts addObject:@"check"];
     if (promo) [parts addObject:[NSString stringWithFormat:@"promote=%c", toupper((unsigned char)promo)]];
+    return [parts componentsJoinedByString:@" · "];
+}
+
+// Technique labels for the chosen move (M1.1), researched from standard
+// chess tactics (Wikipedia: Chess tactic / annotation symbols) and applied
+// ONLY when locally provable from the board before/after the move — this
+// enriches the explanation, it never changes which move the arrow shows.
+// Detected: castling, en passant, discovered check/attack, double check,
+// fork, absolute/relative pin, skewer, deflection, desperado,
+// zwischenzug (in-between check), prophylaxis (stops a mate-in-1 threat),
+// knight outpost, pawn break. Zugzwang/triangulation are left to the
+// engine's evaluation (no local proof, so no label).
+- (NSString *)techniqueDetailForUCI:(NSString *)uci {
+    int from = 0, to = 0; char promo = 0;
+    if (!_boardReady || !CH44ParseUCI5(uci, &from, &to, &promo)) return @"";
+    (void)[self currentFEN];
+    if (!_boardStr || _boardStr.length != 64) return @"";
+    char b[64];
+    memcpy(b, _boardStr.UTF8String, 64);
+    char piece = b[from];
+    if (piece == '.') return @"";
+    BOOL white = isupper((unsigned char)piece) != 0;
+    char up = toupper((unsigned char)piece);
+    CH44Move m;
+    if (!CH44MoveFromUCIOnBoard(b, uci, _epIdx, &m)) return @"";
+    char nb[64];
+    CH44ApplyMoveToBoard(b, m, nb);
+    char movedUp = toupper((unsigned char)nb[to]);
+    BOOL enemyWhite = !white;
+    int eKing = -1, oKing = -1;
+    for (int i = 0; i < 64; i++) {
+        if (nb[i] == (white ? 'k' : 'K')) eKing = i;
+        if (nb[i] == (white ? 'K' : 'k')) oKing = i;
+    }
+    BOOL capture = (b[to] != '.') || m.isEP;
+    // Does the piece on fs attack ts on board bd (pseudo-legal geometry)?
+    BOOL (^pieceAttacks)(const char *, int, int) = ^BOOL(const char *bd, int fs, int ts) {
+        if (fs < 0 || fs > 63 || ts < 0 || ts > 63 || fs == ts) return NO;
+        char pc = bd[fs];
+        if (pc == '.') return NO;
+        int ff = fs % 8, fr = fs / 8, tf = ts % 8, tr = ts / 8;
+        int df = tf - ff, dr = tr - fr;
+        char pu = toupper((unsigned char)pc);
+        BOOL pw = isupper((unsigned char)pc) != 0;
+        if (pu == 'P') return dr == (pw ? 1 : -1) && (df == 1 || df == -1);
+        if (pu == 'N') return (abs(df) == 1 && abs(dr) == 2) || (abs(df) == 2 && abs(dr) == 1);
+        if (pu == 'K') return abs(df) <= 1 && abs(dr) <= 1;
+        BOOL diag = (abs(df) == abs(dr) && df != 0);
+        BOOL orth = (df == 0 || dr == 0);
+        if (pu == 'B' && !diag) return NO;
+        if (pu == 'R' && !orth) return NO;
+        if (pu == 'Q' && !diag && !orth) return NO;
+        if (pu != 'B' && pu != 'R' && pu != 'Q') return NO;
+        int sf = (df > 0) - (df < 0), sr = (dr > 0) - (dr < 0);
+        int cf = ff + sf, cr = fr + sr;
+        while (cf != tf || cr != tr) {
+            if (bd[cr * 8 + cf] != '.') return NO;
+            cf += sf; cr += sr;
+        }
+        return YES;
+    };
+    NSString *(^sqName)(int) = ^NSString *(int sq) {
+        return [NSString stringWithFormat:@"%c%c", 'a' + sq % 8, '1' + sq / 8];
+    };
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    BOOL givesCheck = eKing >= 0 && CH44SqAttacked(nb, eKing, white);
+    BOOL movedAttacksKing = eKing >= 0 && pieceAttacks(nb, to, eKing);
+    // Castling / en passant (structural facts of the move itself).
+    if (m.castleK) [parts addObject:@"castling kingside"];
+    else if (m.castleQ) [parts addObject:@"castling queenside"];
+    if (m.isEP) [parts addObject:@"en passant"];
+    // Discovered attack/check: a friendly slider whose line to an enemy
+    // king/queen was blocked only by a square this move vacates.
+    BOOL discoveredKing = NO, discoveredAttack = NO;
+    int discTarget = -1;
+    int vacated[2] = { from, m.isEP ? ((from / 8) * 8 + (to % 8)) : -1 };
+    for (int sq2 = 0; sq2 < 64 && !discoveredKing; sq2++) {
+        char pc = nb[sq2];
+        if (pc == '.' || sq2 == to || (isupper((unsigned char)pc) != 0) != white) continue;
+        char pu2 = toupper((unsigned char)pc);
+        if (pu2 != 'B' && pu2 != 'R' && pu2 != 'Q') continue;
+        if (b[sq2] != pc) continue; // must be the same slider standing there before
+        int targets[2] = { eKing, -1 };
+        int nT = 1;
+        for (int i = 0; i < 64; i++) if (nb[i] == (white ? 'q' : 'Q')) { targets[nT++] = i; break; }
+        for (int ti = 0; ti < nT; ti++) {
+            int tg = targets[ti];
+            if (tg < 0 || !pieceAttacks(nb, sq2, tg) || pieceAttacks(b, sq2, tg)) continue;
+            int ff = sq2 % 8, fr = sq2 / 8, tf = tg % 8, tr = tg / 8;
+            int df2 = tf - ff, dr2 = tr - fr;
+            if (!(df2 == 0 || dr2 == 0 || abs(df2) == abs(dr2))) continue;
+            int sf = (df2 > 0) - (df2 < 0), sr = (dr2 > 0) - (dr2 < 0);
+            BOOL throughVacated = NO;
+            for (int vi = 0; vi < 2; vi++) {
+                int vs = vacated[vi];
+                if (vs < 0) continue;
+                int vf = vs % 8, vr = vs / 8;
+                int stepsFrom = (sf != 0) ? (vf - ff) / sf : (vr - fr) / sr;
+                int stepsTo = (sf != 0) ? (tf - ff) / sf : (tr - fr) / sr;
+                if (stepsFrom > 0 && stepsFrom < stepsTo && ff + sf * stepsFrom == vf && fr + sr * stepsFrom == vr) throughVacated = YES;
+            }
+            if (!throughVacated) continue;
+            if (tg == eKing) { discoveredKing = YES; discTarget = tg; }
+            else if (!discoveredAttack) { discoveredAttack = YES; discTarget = tg; }
+        }
+    }
+    if (discoveredKing && movedAttacksKing) [parts addObject:@"double check"];
+    else if (discoveredKing) [parts addObject:@"discovered check"];
+    else if (discoveredAttack) [parts addObject:[NSString stringWithFormat:@"discovered attack on %@", sqName(discTarget)]];
+    // Fork: the moved piece attacks 2+ valuable enemy targets (or king+piece).
+    int forkCount = 0, forkValue = 0; BOOL forkKing = NO;
+    NSMutableArray<NSString *> *forkTargets = [NSMutableArray array];
+    for (int i = 0; i < 64; i++) {
+        char pc = nb[i];
+        if (pc == '.' || (isupper((unsigned char)pc) != 0) != enemyWhite) continue;
+        if (!pieceAttacks(nb, to, i)) continue;
+        int v = CH44PieceValueCp(pc);
+        BOOL isKing = toupper((unsigned char)pc) == 'K';
+        if (isKing) forkKing = YES;
+        if (v >= 100 || isKing) { forkCount++; forkValue += isKing ? 0 : v; [forkTargets addObject:sqName(i)]; }
+    }
+    if ((forkKing && forkCount >= 2) || (forkCount >= 2 && forkValue >= 600))
+        [parts addObject:[NSString stringWithFormat:@"fork (%@)", [forkTargets componentsJoinedByString:@"+"]]];
+    // Pin / skewer along the moved slider's rays.
+    if (movedUp == 'B' || movedUp == 'R' || movedUp == 'Q') {
+        static const int kDirs[8][2] = {{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
+        for (int d = 0; d < 8; d++) {
+            BOOL diagDir = kDirs[d][0] != 0 && kDirs[d][1] != 0;
+            if (movedUp == 'B' && !diagDir) continue;
+            if (movedUp == 'R' && diagDir) continue;
+            int f1 = -1, f2 = -1;
+            int cf = (to % 8) + kDirs[d][0], cr = (to / 8) + kDirs[d][1];
+            while (cf >= 0 && cf < 8 && cr >= 0 && cr < 8) {
+                int sq2 = cr * 8 + cf;
+                char pc = nb[sq2];
+                if (pc != '.') {
+                    if (f1 < 0) f1 = sq2;
+                    else { f2 = sq2; break; }
+                }
+                cf += kDirs[d][0]; cr += kDirs[d][1];
+            }
+            if (f1 < 0 || f2 < 0) continue;
+            char p1 = nb[f1], p2 = nb[f2];
+            BOOL e1enemy = (isupper((unsigned char)p1) != 0) == enemyWhite;
+            BOOL e2enemy = (isupper((unsigned char)p2) != 0) == enemyWhite;
+            if (!e1enemy || !e2enemy) continue;
+            char u1 = toupper((unsigned char)p1), u2 = toupper((unsigned char)p2);
+            if (u2 == 'K' && u1 != 'K') [parts addObject:[NSString stringWithFormat:@"pin on %@ (absolute)", sqName(f1)]];
+            else if (u1 == 'K' && CH44PieceValueCp(p2) >= 300) [parts addObject:[NSString stringWithFormat:@"skewer behind king: %@", sqName(f2)]];
+            else if (CH44PieceValueCp(p1) > CH44PieceValueCp(p2) && CH44PieceValueCp(p2) >= 100) [parts addObject:[NSString stringWithFormat:@"skewer: %@ behind %@", sqName(f2), sqName(f1)]];
+            else if (CH44PieceValueCp(p2) > CH44PieceValueCp(p1) && CH44PieceValueCp(p1) >= 100) [parts addObject:[NSString stringWithFormat:@"pin on %@ (relative)", sqName(f1)]];
+            break; // one pin/skewer label is enough
+        }
+    }
+    // Deflection: the move attacks (or captures) a defender of the enemy
+    // queen, a rook, or a king escape square next to the king.
+    for (int i = 0; i < 64; i++) {
+        char pc = nb[i];
+        if (pc == '.' || (isupper((unsigned char)pc) != 0) != enemyWhite) continue;
+        char pu2 = toupper((unsigned char)pc);
+        if (pu2 == 'K' || pu2 == 'P') continue;
+        if (!pieceAttacks(nb, to, i)) continue;
+        BOOL isDefender = NO;
+        for (int j = 0; j < 64 && !isDefender; j++) {
+            char pc2 = nb[j];
+            if (pc2 == '.' || (isupper((unsigned char)pc2) != 0) != enemyWhite || j == i) continue;
+            char pu3 = toupper((unsigned char)pc2);
+            if (pu3 == 'Q' || pu3 == 'R' || (pu3 == 'K' && abs(j % 8 - eKing % 8) <= 1 && abs(j / 8 - eKing / 8) <= 1)) {
+                if (pieceAttacks(nb, i, j)) isDefender = YES;
+            }
+        }
+        if (isDefender) { [parts addObject:[NSString stringWithFormat:@"deflection: %@ guards more", sqName(i)]]; break; }
+    }
+    if (parts.count == 0 && capture && b[to] != '.') {
+        char victim = b[to];
+        char vu = toupper((unsigned char)victim);
+        if (vu != 'K' && vu != 'P') {
+            for (int j = 0; j < 64; j++) {
+                char pc2 = nb[j];
+                if (pc2 == '.' || (isupper((unsigned char)pc2) != 0) != enemyWhite) continue;
+                char pu3 = toupper((unsigned char)pc2);
+                if ((pu3 == 'Q' || pu3 == 'R') && pieceAttacks(b, to, j)) {
+                    [parts addObject:[NSString stringWithFormat:@"deflection: captured defender of %@", sqName(j)]];
+                    break;
+                }
+            }
+        }
+    }
+    // Zwischenzug / desperado: piece was en prise where it stood, and this
+    // move inserts a check (or a capture) before it can be taken.
+    BOOL wasEnPrise = CH44SqAttacked(b, from, enemyWhite);
+    BOOL stillAttacked = CH44SqAttacked(nb, to, enemyWhite);
+    if (wasEnPrise && givesCheck && (capture || movedAttacksKing || discoveredKing))
+        [parts addObject:@"zwischenzug (in-between check)"];
+    else if (wasEnPrise && capture && stillAttacked && CH44PieceValueCp(nb[to]) >= 300)
+        [parts addObject:@"desperado"];
+    // Knight outpost: advanced, pawn-supported, no enemy pawn can chase it.
+    if (up == 'N') {
+        int rank = to / 8;
+        BOOL advanced = white ? (rank >= 4) : (rank <= 3);
+        if (advanced && CH44SqAttacked(nb, to, white)) {
+            BOOL pawnChases = NO;
+            int pr = white ? rank - 1 : rank + 1;
+            for (int df = -1; df <= 1; df += 2) {
+                int pf = (to % 8) + df;
+                if (pf >= 0 && pf < 8 && pr >= 0 && pr < 8 && nb[pr * 8 + pf] == (white ? 'p' : 'P')) pawnChases = YES;
+            }
+            if (!pawnChases) [parts addObject:@"knight outpost"];
+        }
+    }
+    // Pawn break: a non-capture pawn move that hits an enemy pawn/piece, or
+    // a central double push.
+    if (up == 'P' && !capture) {
+        int tf = to % 8, tr = to / 8;
+        BOOL hits = NO;
+        int dr2 = white ? 1 : -1;
+        for (int df = -1; df <= 1; df += 2) {
+            int nf = tf + df, nr = tr + dr2;
+            if (nf < 0 || nf > 7 || nr < 0 || nr > 7) continue;
+            char pc = nb[nr * 8 + nf];
+            if (pc != '.' && (isupper((unsigned char)pc) != 0) == enemyWhite) hits = YES;
+        }
+        BOOL centralDouble = abs(to - from) == 16 && (from % 8 == 3 || from % 8 == 4);
+        if (hits || centralDouble) [parts addObject:@"pawn break"];
+    }
+    // Prophylaxis: the opponent had a mate-in-1 before this move and has
+    // none after it. Computed with local movegen (one ply each way).
+    if (oKing >= 0) {
+        int maskB = CH44CastlingMaskForBoard(b);
+        int maskNb = CH44CastlingMaskForBoard(nb);
+        int epNb = CH44NextEpIndex(from, to, piece);
+        NSArray<NSString *> *oppBefore = CH44GenLegalMovesLAN(b, enemyWhite, maskB, _epIdx);
+        BOOL hadMate = NO;
+        for (NSString *ou in oppBefore) {
+            CH44Move om;
+            if (!CH44MoveFromUCIOnBoard(b, ou, _epIdx, &om)) continue;
+            char nb2[64];
+            CH44ApplyMoveToBoard(b, om, nb2);
+            int ksq = -1;
+            for (int i = 0; i < 64; i++) if (nb2[i] == (white ? 'K' : 'k')) { ksq = i; break; }
+            if (ksq < 0 || !CH44SqAttacked(nb2, ksq, enemyWhite)) continue;
+            int mask2 = CH44CastlingMaskForBoard(nb2);
+            int ep2 = CH44NextEpIndex(om.from, om.to, b[om.from]);
+            if ([CH44GenLegalMovesLAN(nb2, white, mask2, ep2) count] == 0) { hadMate = YES; break; }
+        }
+        if (hadMate) {
+            NSArray<NSString *> *oppAfter = CH44GenLegalMovesLAN(nb, enemyWhite, maskNb, epNb);
+            BOOL stillMates = NO;
+            for (NSString *ou in oppAfter) {
+                CH44Move om;
+                if (!CH44MoveFromUCIOnBoard(nb, ou, epNb, &om)) continue;
+                char nb2[64];
+                CH44ApplyMoveToBoard(nb, om, nb2);
+                int ksq = -1;
+                for (int i = 0; i < 64; i++) if (nb2[i] == (white ? 'K' : 'k')) { ksq = i; break; }
+                if (ksq < 0 || !CH44SqAttacked(nb2, ksq, enemyWhite)) continue;
+                int mask2 = CH44CastlingMaskForBoard(nb2);
+                int ep2 = CH44NextEpIndex(om.from, om.to, nb[om.from]);
+                if ([CH44GenLegalMovesLAN(nb2, white, mask2, ep2) count] == 0) { stillMates = YES; break; }
+            }
+            if (!stillMates) [parts addObject:@"prophylaxis: stops mate in 1"];
+        }
+    }
+    if (parts.count > 3) parts = [[parts subarrayWithRange:NSMakeRange(0, 3)] mutableCopy];
     return [parts componentsJoinedByString:@" · "];
 }
 
@@ -3158,7 +3423,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 
     CGFloat pw = panel.frame.size.width;
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, pw - 40, 24)];
-    title.text = @"Chess44 AI M1";
+    title.text = @"Chess44 AI M1.1";
     title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     title.textColor = [UIColor labelColor];
     [clip addSubview:title];
@@ -3405,7 +3670,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     if (!board) {
         if (self.controller || self.gameObj) [self teardownController];
         self.boardView = nil; self.gameObj = nil;
-        [self setStatus:[NSString stringWithFormat:@"No game board found. M1 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"No game board found. M1.1 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
@@ -3424,7 +3689,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         }
     }
     if (!game) {
-        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. M1 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
+        [self setStatus:[NSString stringWithFormat:@"Board found, game model unavailable. M1.1 diag w=%d views=%d exact=%d boardNamed=%d gameChains=%d gameVCs=%d\nboard: %@\nvc: %@\n%@",
                          CH44DiagWindows, CH44DiagViews, CH44DiagExact, CH44DiagBoardNamed, CH44DiagGameChains, CH44DiagGameVCs,
                          CH44DiagBoardClasses ?: @"-", CH44DiagVCClasses ?: @"-", CH44DiagExtra ?: @"-"]];
         return;
@@ -3469,7 +3734,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     if (fen.length > 0) [self updateThreatsForFEN:fen];
     } @catch (id e) {}
     NSString *rej = self.controller.lastRejectionReason;
-    NSString *state = self.analyzing ? @"Calculating brilliant move…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
+    NSString *state = self.analyzing ? @"Calculating best move (deep)…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
     [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @"", CH44DiagEndgame ? [NSString stringWithFormat:@"\n%@", CH44DiagEndgame] : @""]];
 }
 // Cheap live-game poll (v14 lag fix): no view-tree walks, no discovery
@@ -3492,7 +3757,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     [self updateHintsForFEN:fen];
     [self updateThreatsForFEN:fen]; // the human plays the suggested move themselves
     NSString *rej = self.controller.lastRejectionReason;
-    NSString *state = self.analyzing ? @"Calculating brilliant move…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
+    NSString *state = self.analyzing ? @"Calculating best move (deep)…" : (self.engineStarted ? @"Ready." : @"Starting engine…");
     [self setStatus:[NSString stringWithFormat:@"%@\n%@%@%@%@%@%@%@%@", self.contextDetail ?: @"", state, rej ? [NSString stringWithFormat:@"\n%@", rej] : @"", CH44DiagIcon ? [NSString stringWithFormat:@"\nicon:%@", CH44DiagIcon] : @"", CH44DiagTap ? [NSString stringWithFormat:@"\n%@", CH44DiagTap] : @"", CH44DiagProbe ? [NSString stringWithFormat:@"\nprobe:%@", CH44DiagProbe] : @"", CH44DiagHint ? [NSString stringWithFormat:@"\n%@", CH44DiagHint] : @"", CH44DiagThreat ? [NSString stringWithFormat:@"\n%@", CH44DiagThreat] : @"", CH44DiagEndgame ? [NSString stringWithFormat:@"\n%@", CH44DiagEndgame] : @""]];
     return YES;
 }
@@ -3556,7 +3821,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     if (self.analyzing) return;
     if ([fen isEqualToString:self.hintFEN]) {
         if (self.hintStage == 0) {
-            [self startHintAnalysisForFEN:fen movetimeMs:300 stage:0];
+            [self startHintAnalysisForFEN:fen movetimeMs:200 stage:0];
         } else if (self.hintStage == 1) {
             [self startHintAnalysisForFEN:fen movetimeMs:10000 stage:1];
         }
@@ -3567,7 +3832,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     [self.arrowView clearArrow];
     self.hintLabel.text = @"Hint: …";
     CH44DiagHint = nil;
-    [self startHintAnalysisForFEN:fen movetimeMs:300 stage:0];
+    [self startHintAnalysisForFEN:fen movetimeMs:200 stage:0];
 }
 
 - (void)startHintAnalysisForFEN:(NSString *)fen movetimeMs:(NSInteger)movetimeMs stage:(NSInteger)stage {
@@ -3577,11 +3842,12 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     self.analyzing = YES;
     __weak CH44Manager *weakSelf = self;
     if (stage == 0) {
-        // Quick arrow first (v19 faster hint: 300ms MultiPV-10) so the best
-        // move shows almost immediately — and if a sound sacrifice is already
-        // obvious at this depth it shows as brilliant right away. The deep
-        // hunt (stage 1) then confirms/refines it.
-        [controller analyzeCurrentPositionWithMultipv:10 movetimeMs:300 completion:^(NSString *bestmoveUCI, NSArray<NSDictionary<NSString *, id> *> *candidates, NSError *error) {
+        // Quick arrow first (M1.1 faster: 200ms MultiPV-6) so the ENGINE
+        // BEST move shows almost immediately — always the top move at this
+        // shallow depth, no brilliant/gambit/human-like override yet. The
+        // deep hunt (stage 1, 10s MultiPV-15) then confirms/refines it and
+        // only a strict, truly-qualified sacrifice/gambit may relabel it.
+        [controller analyzeCurrentPositionWithMultipv:6 movetimeMs:200 completion:^(NSString *bestmoveUCI, NSArray<NSDictionary<NSString *, id> *> *candidates, NSError *error) {
             CH44Manager *s = weakSelf;
             if (!s || token != s.hintToken || controller != s.controller) return;
             s.analyzing = NO;
@@ -3601,18 +3867,18 @@ static CGPoint CH44BoundsCenter(UIView *v) {
                 }
                 return;
             }
-            NSDictionary *choice0 = [s brilliantChoiceForCandidates:candidates bestmove:bestmoveUCI];
-            NSString *chosen0 = choice0[@"move"];
-            [s drawHintForUCI:chosen0.length ? chosen0 : bestmoveUCI brilliant:[choice0[@"brilliant"] boolValue] great:NO gambitShort:choice0[@"gambitShort"] ?: @"" extraDetail:[choice0[@"detail"] length] ? choice0[@"detail"] : nil];
+            (void)candidates;
+            [s drawHintForUCI:bestmoveUCI brilliant:NO great:NO gambitShort:@"" extraDetail:nil]; // M1.1: fast arrow = engine best, always
             s.hintStage = 1;
-            [s startHintAnalysisForFEN:fen movetimeMs:10000 stage:1]; // brilliant hunt (v20 extreme)
+            [s startHintAnalysisForFEN:fen movetimeMs:10000 stage:1]; // deep confirmation (M1.1: 10s MultiPV-15, no rush)
         }];
         return;
     }
-    // Stage 1: the brilliant hunt. One full-strength MultiPV search; every
-    // ranked candidate is classified locally (sound sacrifice / underpromo)
-    // and the best qualifying one wins the green arrow. It takes its time
-    // on purpose (user: take time, no rush) — the quick arrow stays up.
+    // Stage 1: deep confirmation (M1.1, no rush). One full-strength
+    // MultiPV-15 search; the arrow shows its best move unless a candidate
+    // strictly qualifies as brilliant (top/30cp sound sacrifice) or a
+    // gambit the engine itself rates top/15cp. Technique labels explain
+    // the chosen move. The quick arrow stays up meanwhile.
     [controller analyzeCurrentPositionWithMultipv:15 movetimeMs:(movetimeMs > 0 ? movetimeMs : 10000) completion:^(NSString *bestmoveUCI, NSArray<NSDictionary<NSString *, id> *> *candidates, NSError *error) {
         CH44Manager *s = weakSelf;
         if (!s || token != s.hintToken || controller != s.controller) return;
@@ -3647,7 +3913,8 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 // best move, after which you are not in a bad position, and (unless it is
 // itself the top move) you were not already completely winning without it.
 // Candidates arrive best-first with normalised scores (side-to-move POV,
-// mate1 = +29900). "Nearly best" = within 80cp of the top move.
+// mate1 = +29900). M1.1 accuracy-first: "nearly best" is now strict —
+// brilliant only for the top move or within 30cp, so !! stays rare.
 // Returns @{move, brilliant, detail}; falls back to the engine best move.
 - (NSDictionary *)brilliantChoiceForCandidates:(NSArray<NSDictionary<NSString *, id> *> *)candidates bestmove:(NSString *)bestmove {
     NSDictionary *fallback = @{ @"move": bestmove ?: @"", @"brilliant": @NO, @"great": @NO, @"gambitShort": @"", @"detail": @"" };
@@ -3663,7 +3930,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     NSInteger bestDepth = [bestCand[@"depth"] integerValue];
     BOOL alreadyWinning = (bestMate > 0 && bestMate <= 2) || bestNorm >= 400;
     // Gambit advisor (M1): a named gambit offer that the engine also rates
-    // (top move, or within 80cp of it, and not losing after) wins the arrow
+    // (top move, or within 15cp of it, and not losing after) wins the arrow
     // and carries its name/blurb in the status detail.
     NSArray<NSDictionary<NSString *, id> *> *gambits = [recon gambitOffersAtCurrentPosition];
     for (NSDictionary<NSString *, id> *g in gambits) {
@@ -3678,7 +3945,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         if (!(gMate > 0 || gNorm >= -150)) continue;
         BOOL gTop = [gmove isEqualToString:bestmove];
         NSInteger gLoss = bestNorm - gNorm;
-        if (gLoss > 80 && !gTop) continue;
+        if (gLoss > 15 && !gTop) continue;
         if (alreadyWinning && !gTop) continue;
         NSDictionary *ginfo = [recon brilliantInfoForUCI:gmove];
         BOOL gSac = ginfo && [ginfo[@"sacrifice"] boolValue];
@@ -3709,7 +3976,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         if (!goodAfter) continue;
         BOOL isTop = [move isEqualToString:bestmove];
         NSInteger loss = bestNorm - candNorm;
-        if (loss > 80 && !isTop) continue;
+        if (loss > 30 && !isTop) continue;
         if (alreadyWinning && !isTop) continue;
         NSMutableArray<NSString *> *parts = [NSMutableArray array];
         if (sac) [parts addObject:[NSString stringWithFormat:@"sacrifice net%ldcp", (long)[info[@"netCp"] integerValue]]];
@@ -3725,32 +3992,10 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         if (loss > 0) [parts addObject:[NSString stringWithFormat:@"-%ldcp vs best", (long)loss]];
         return @{ @"move": move, @"brilliant": @YES, @"great": @NO, @"gambitShort": @"", @"detail": [parts componentsJoinedByString:@" · "] };
     }
-    // Human-like pick (M1): among near-equal top moves, prefer the forcing
-    // move a human spots first (capture/check/promotion) over a quiet
-    // engine shuffle — still within 25cp of the deep-search best.
-    for (NSDictionary<NSString *, id> *cand in candidates) {
-        NSString *move = cand[@"move"];
-        if (![move isKindOfClass:[NSString class]] || move.length < 4) continue;
-        if ([move isEqualToString:bestmove]) continue;
-        NSInteger candNorm = [cand[@"normCp"] integerValue];
-        NSInteger candMate = [cand[@"mate"] integerValue];
-        if (candMate < 0) continue;
-        NSInteger loss = bestNorm - candNorm;
-        if (loss < 0 || loss > 25) continue;
-        if (!(candMate > 0 || candNorm >= -150)) continue;
-        NSString *hd = [recon hintDetailForUCI:move];
-        if (![hd containsString:@"capture"] && ![hd containsString:@"check"] && ![hd containsString:@"promote"]) continue;
-        NSMutableArray<NSString *> *hParts = [NSMutableArray array];
-        [hParts addObject:@"human-like pick"];
-        if (hd.length) [hParts addObject:hd];
-        if (candMate > 0) [hParts addObject:[NSString stringWithFormat:@"mate in %ld", (long)candMate]];
-        else [hParts addObject:[NSString stringWithFormat:@"%+ldcp", (long)candNorm]];
-        NSInteger candDepthH = [cand[@"depth"] integerValue];
-        if (candDepthH > 0) [hParts addObject:[NSString stringWithFormat:@"depth%ld", (long)candDepthH]];
-        id hwObj = cand[@"win"];
-        if (hwObj) [hParts addObject:[NSString stringWithFormat:@"win%ld%%", (long)([hwObj integerValue] / 10)]];
-        return @{ @"move": move, @"brilliant": @NO, @"great": @NO, @"gambitShort": @"", @"detail": [hParts componentsJoinedByString:@" · "] };
-    }
+    // Human-like note (M1.1): the near-equal forcing-move preference no
+    // longer steals the arrow from the engine best move (accuracy first).
+    // It survives only as an explanation when the best move itself is the
+    // forcing move a human spots first.
     // Great (Chess.com Classification V2): the only good move — critical to
     // the game. Detected by a big evaluation gap to the runner-up candidate.
     BOOL great = NO;
@@ -3766,6 +4011,9 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     }
     NSMutableArray<NSString *> *dParts = [NSMutableArray array];
     if (great) [dParts addObject:@"only good move · great!"];
+    NSString *bestHd = [recon hintDetailForUCI:bestmove];
+    if ([bestHd containsString:@"capture"] || [bestHd containsString:@"check"] || [bestHd containsString:@"promote"])
+        [dParts addObject:@"forcing move humans spot first"];
     if (bestMate > 0) [dParts addObject:[NSString stringWithFormat:@"mate in %ld", (long)bestMate]];
     else [dParts addObject:[NSString stringWithFormat:@"%+ldcp", (long)bestNorm]];
     if (bestDepth > 0) [dParts addObject:[NSString stringWithFormat:@"depth%ld", (long)bestDepth]];
@@ -3790,6 +4038,8 @@ static CGPoint CH44BoundsCenter(UIView *v) {
     BOOL aggressive = detail.length > 0;
     NSMutableArray<NSString *> *diagParts = [NSMutableArray array];
     if (detail.length) [diagParts addObject:detail];
+    NSString *tech = recon ? [recon techniqueDetailForUCI:uci] : @"";
+    if (tech.length) [diagParts addObject:tech];
     if (extraDetail.length) [diagParts addObject:extraDetail];
     NSString *diagDetail = [diagParts componentsJoinedByString:@" · "];
 
