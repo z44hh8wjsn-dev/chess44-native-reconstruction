@@ -474,3 +474,40 @@ run 50635292731 SUCCESS. Artifact Chess44Tweak-dylib id 17370191271 (79,170,869 
 dylib 99,828,464 B by zip central-directory parse).
 Device test pending: bot/coach game as White AND as Black (arrow only on YOUR turn now),
 QGD/Evans/Marshall tabiyas for gambit labels, endgame (KQ vs K) for tablebase line + win%.
+
+## M1.1 BUILT 2026-12-20 (accuracy-first hint; user asleep, finished autonomously)
+User asks: faster + more effective/accurate hint, "not always brilliant move", study more
+chess techniques and add them; version name M1.1; "no rush always, take your time always".
+Run 50641336875 SUCCESS (commit 3a58c074), artifact Chess44Tweak-dylib id 17372690436
+(79,169,916 B zip; dylib 99,845,312 B by zip CD parse). Delivered as chat attachment.
+Changes (Tweak/CH44Tweak.mm only):
+- Stage-0 fast arrow: 300ms MultiPV-10 -> 200ms MultiPV-6, and ALWAYS the engine best
+  move (no brilliant/gambit/human-like override at shallow depth).
+- Stage-1 deep confirmation unchanged long hunt (10s MultiPV-15, threads 2, hash 64,
+  skill 20) — accuracy over speed, per "no rush".
+- Brilliant strict: top move or within 30cp (was 80cp) sound sac/underpromo + Chess.com
+  V2 conditions. Gambit label only if engine rates it top or within 15cp (else status
+  "available" info only). Human-like arrow override REMOVED (detail note only when the
+  best move itself is forcing).
+- NEW technique labels (Wikipedia Chess tactic research; locally provable only, attached
+  to the chosen best move, never change the arrow): castling, en passant, discovered
+  check/attack, double check, fork, pin (absolute/relative), skewer, deflection,
+  desperado, zwischenzug, knight outpost, pawn break, prophylaxis (stops mate-in-1).
+Device test pending: arrow ~0.5s after your move (engine best, no !! unless strict
+sacrifice qualifies), deep verdict ~10s with depth/cp/win%, technique words in status
+(e.g. fork/discovered check/pawn break), gambit pills only on engine-top gambit moves.
+
+## M1.2 BUILT 2026-12-20 (Siri bubble liquid glass UI)
+User reminder: Apple-style morph animations, grey vibe, mod menu as Siri-AI-like bubble,
+Liquid Glass. Run 50641871486 SUCCESS first try (commit bd8f18f9), artifact
+Chess44Tweak-dylib id 17372019838 (79,172,601 B zip; dylib 99,846,752 B by zip CD parse).
+Delivered as chat attachment (Chess44Tweak-M1.2.zip). UI only, hint logic = M1.1:
+- Siri orb: rotating blue/purple/pink/orange CAGradientLayer + breathing opacity
+  (CALayer animations, zero poll cost) clipped in the glass button; gold icon inset
+  10pt so the orb ring shows around it.
+- Grey vibe: button wash systemGreen .35 -> systemGray .18; panel keeps ultra-thin
+  grey liquid-glass + sheen.
+- Morph: panel opens as capsule (scale 0.18, corner radius = half min dimension) at
+  the bubble and springs to the 28pt card; closes back into the bubble.
+Device test pending: bubble visibly rotating/breathing, tap morphs capsule->card,
+drag still works, panel controls unchanged.
