@@ -1,13 +1,13 @@
 // CH44Tweak.mm — Chess44 AI tweak (injected dylib) for the decrypted
-// Chess.com 4.10.44 binary. PERSONAL MOD; online use is private/consensual only.
+// Chess.com 4.10.44 binary. PERSONAL, OFFLINE-ONLY MOD.
 //
 // This is original code written for this project. It contains no Chess.com
 // code or assets. It dynamically bridges to the app's own CHGame/CHBoardView
 // objects using only selectors recovered from Mach-O metadata (see
 // NATIVE_INVESTIGATION.md), and drives them with the delivered
-// StockfishAIController (NativeStockfish). Identified online contexts are
-// supported for private matches with all participants' agreement; unknown
-// contexts remain fail-closed.
+// StockfishAIController (NativeStockfish), whose hard offline-context guard
+// is preserved: in online live/daily games — or any context that cannot be
+// positively identified as offline — the AI refuses to act.
 //
 // Injection model: this .dylib is linked into a locally decrypted, locally
 // re-signed copy of the app (see Tweak/inject.sh). It is never part of the
@@ -2224,6 +2224,7 @@ static NSString *CH44DiagBoardClasses = nil;
 static NSString *CH44DiagVCClasses = nil;
 static NSString *CH44DiagExtra = nil;
 static NSString *CH44DiagProbe = nil;
+static NSString *CH44DiagContextOwner = nil;
 static NSArray *CH44DiagSquareViews = nil;
 
 static NSString *CH44TopClassNames(NSDictionary *counts, int limit) {
@@ -2242,8 +2243,84 @@ static NSString *CH44TopClassNames(NSDictionary *counts, int limit) {
 static void CH44CollectViewControllers(UIViewController *vc, NSMutableArray *out) {
     if (!vc || [out containsObject:vc]) return;
     [out addObject:vc];
-    for (UIViewController *child in vc.childViewControllers) CH44CollectViewControllers(child, out);
-    if (vc.presentedViewController) CH44CollectViewControllers(vc.presentedViewController, out);
+    @try {
+        for (UIViewController *child in vc.childViewControllers) CH44CollectViewControllers(child, out);
+        if ([vc isKindOfClass:[UINavigationController class]]) {
+            for (UIViewController *child in ((UINavigationController *)vc).viewControllers) {
+                CH44CollectViewControllers(child, out);
+            }
+        }
+        if ([vc isKindOfClass:[UITabBarController class]]) {
+            for (UIViewController *child in ((UITabBarController *)vc).viewControllers) {
+                CH44CollectViewControllers(child, out);
+            }
+        }
+        if (vc.presentedViewController) CH44CollectViewControllers(vc.presentedViewController, out);
+    } @catch (id e) {
+        // A transient/deallocated child must not break controller discovery.
+    }
+}
+
+// Return the view controllers that actually own the board's view, nearest
+// first, followed by their parent controllers. UIKit's responder chain is not
+// guaranteed to expose the owning controller for every embedded/hosted view.
+static NSArray *CH44OwningViewControllerChainForBoard(id board) {
+    if (![board isKindOfClass:[UIView class]]) return @[];
+    UIView *target = (UIView *)board;
+    UIWindow *window = target.window;
+    if (!window) return @[];
+
+    NSMutableArray *allControllers = [NSMutableArray array];
+    CH44CollectViewControllers(window.rootViewController, allControllers);
+    NSMutableArray *owners = [NSMutableArray array];
+    UIView *ancestor = target;
+    while (ancestor) {
+        for (UIViewController *vc in allControllers) {
+            @try {
+                if (!vc.isViewLoaded || vc.view != ancestor) continue;
+                if (![owners containsObject:vc]) [owners addObject:vc];
+                UIViewController *parent = vc.parentViewController;
+                NSUInteger parentHops = 0;
+                while (parent && parentHops++ < 32) {
+                    if (![owners containsObject:parent]) [owners addObject:parent];
+                    parent = parent.parentViewController;
+                }
+            } @catch (id e) {
+                // Ignore controllers whose view is not currently loadable.
+            }
+        }
+        ancestor = ancestor.superview;
+    }
+    return [owners copy];
+}
+
+static NSArray *CH44ResponderObjects(id start) {
+    NSMutableArray *objects = [NSMutableArray array];
+    id current = start;
+    NSUInteger hops = 0;
+    while (current && hops++ < 128) {
+        BOOL seen = NO;
+        for (id prior in objects) { if (prior == current) { seen = YES; break; } }
+        if (seen) break;
+        [objects addObject:current];
+        @try {
+            if (![current respondsToSelector:@selector(nextResponder)]) break;
+            current = [current nextResponder];
+        } @catch (id e) {
+            break;
+        }
+    }
+    return objects;
+}
+
+static BOOL CH44IsOnlineContextObject(id object, Protocol *liveProto,
+                                      Class liveCls, Class dailyCls, Class legacyCls) {
+    if (!object) return NO;
+    @try {
+        return ((liveProto && [object conformsToProtocol:liveProto]) ||
+                CH44IsKind(object, liveCls) || CH44IsKind(object, dailyCls) ||
+                CH44IsKind(object, legacyCls));
+    } @catch (id e) { return NO; }
 }
 
 // Extra diagnostics for SwiftUI-hosted screens (e.g. PlayBot bot board):
@@ -2774,55 +2851,73 @@ static SFGameContext CH44ContextForBoard(id board, NSString **detailOut) {
     Class analyzableCls = NSClassFromString(@"CHComputerAnalyzableGameViewController");
     Class gameVCCls = NSClassFromString(@"CHGameViewController");
 
-    // Pass 1 (hard guard): live-protocol conformance or any known
-    // live/daily/legacy controller ANYWHERE in the chain -> online,
-    // regardless of any offline-looking screen nearer the board.
-    id r = board;
-    while (r) {
-        if ((liveProto && [r conformsToProtocol:liveProto]) ||
-            CH44IsKind(r, liveCls) || CH44IsKind(r, dailyCls) || CH44IsKind(r, legacyCls)) {
-            if (detailOut) *detailOut = @"Online game detected — private match (consensual use only).";
-            return SFGameContextOnlineLiveOrDaily;
-        }
-        r = [r nextResponder];
+    // Build one identity-deduplicated candidate list: board responder chain
+    // plus the actual owning view-controller chain. Online classification is
+    // always evaluated first so a live controller cannot be mistaken for its
+    // CHComputerAnalyzableGameViewController superclass (which is also used
+    // by offline computer games).
+    NSMutableArray *candidates = [NSMutableArray array];
+    for (id object in CH44ResponderObjects(board)) [candidates addObject:object];
+    NSArray *owners = CH44OwningViewControllerChainForBoard(board);
+    for (id owner in owners) {
+        BOOL seen = NO;
+        for (id prior in candidates) { if (prior == owner) { seen = YES; break; } }
+        if (!seen) [candidates addObject:owner];
     }
 
-    // Pass 2: positively identified offline screens.
+    NSMutableArray *ownerNames = [NSMutableArray array];
+    for (id owner in owners) {
+        NSString *name = NSStringFromClass([owner class]);
+        if (name.length && ![ownerNames containsObject:name]) [ownerNames addObject:name];
+    }
+    CH44DiagContextOwner = ownerNames.count ? [ownerNames componentsJoinedByString:@" > "] : @"not-found";
+
+    // Pass 1: online/live/daily always wins, regardless of a generic or
+    // offline-looking superclass elsewhere in the hierarchy.
+    for (id object in candidates) {
+        if (CH44IsOnlineContextObject(object, liveProto, liveCls, dailyCls, legacyCls)) {
+            NSString *name = NSStringFromClass([object class]) ?: @"live controller";
+            if (detailOut) *detailOut = [NSString stringWithFormat:
+                @"Online live/daily context detected (%@). Engine is disabled in this build.", name];
+            return SFGameContextOnlineLiveOrDaily;
+        }
+    }
+
+    // Pass 2: positively identified offline screens only.
     BOOL sawGenericGameVC = NO;
-    r = board;
-    while (r) {
-        if (CH44IsKind(r, analysisCls)) {
+    for (id object in candidates) {
+        if (CH44IsKind(object, analysisCls)) {
             if (detailOut) *detailOut = @"Analysis board (offline).";
             return SFGameContextAnalysisBoard;
         }
-        if (CH44IsKind(r, passPlayCls)) {
+        if (CH44IsKind(object, passPlayCls)) {
             if (detailOut) *detailOut = @"Pass & Play (offline).";
             return SFGameContextPassAndPlay;
         }
-        if (CH44IsKind(r, analyzableCls)) {
-            if (detailOut) *detailOut = @"Play vs Computer (offline).";
+        if (CH44IsKind(object, analyzableCls)) {
+            if (detailOut) *detailOut = @"Computer-analyzable screen; no live controller found.";
             return SFGameContextVsComputerOffline;
         }
-        // Coach/lesson screens (e.g. play vs Zach) are offline content
-        // games; pass 1 above has already excluded any live context.
-        NSString *clsName = NSStringFromClass([r class]);
-        if ([clsName localizedCaseInsensitiveContainsString:@"playbot"]) {
+        NSString *className = NSStringFromClass([object class]);
+        NSString *lowerName = [className lowercaseString];
+        if ([lowerName containsString:@"playbot"]) {
             if (detailOut) *detailOut = @"Bot game (offline).";
             return SFGameContextVsComputerOffline;
         }
-        if ([clsName localizedCaseInsensitiveContainsString:@"coach"] ||
-            [clsName localizedCaseInsensitiveContainsString:@"lesson"]) {
+        if ([lowerName containsString:@"coach"] || [lowerName containsString:@"lesson"]) {
             if (detailOut) *detailOut = @"Coach/lesson game (offline).";
             return SFGameContextVsComputerOffline;
         }
-        if (CH44IsKind(r, gameVCCls)) sawGenericGameVC = YES;
-        r = [r nextResponder];
+        if (CH44IsKind(object, gameVCCls)) sawGenericGameVC = YES;
     }
     if (sawGenericGameVC) {
-        if (detailOut) *detailOut = @"Game screen (offline; full-chain live scan passed).";
+        if (detailOut) *detailOut = @"Game screen (offline; owner and responder live scans passed).";
         return SFGameContextVsComputerOffline;
     }
-    if (detailOut) *detailOut = @"Unknown context — AI refused (fail-closed).";
+
+    if (detailOut) *detailOut = [NSString stringWithFormat:
+        @"Unknown context — no recognized game controller. Owner: %@. Engine not started.",
+        CH44DiagContextOwner ?: @"not-found"];
     return SFGameContextUnknown;
 }
 
@@ -3744,8 +3839,13 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         NSString *detail = nil;
         @try { self.context = CH44ContextForBoard(board, &detail); } @catch (id e) { self.context = SFGameContextUnknown; }
         self.contextDetail = detail;
-        if (self.context == SFGameContextUnknown) {
-            [self setStatus:[NSString stringWithFormat:@"%@\nHints are unavailable in unknown contexts.", detail ?: @"Unsupported context."]];
+        if (self.context == SFGameContextOnlineLiveOrDaily || self.context == SFGameContextUnknown) {
+            NSString *reason = self.context == SFGameContextOnlineLiveOrDaily
+                ? @"Live/daily games are intentionally blocked."
+                : @"No engine started because the screen could not be safely classified.";
+            [self setStatus:[NSString stringWithFormat:@"%@\n%@\nowner:%@",
+                            detail ?: @"Unsupported context.", reason,
+                            CH44DiagContextOwner ?: @"not-found"]];
             return;
         }
         self.adapter = [[CH44GameAdapter alloc] initWithGame:game];
@@ -3826,7 +3926,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 // bounded depth hunt for the fastest forced mate / most brilliant move)
 // and redraw with the refined best move. The human plays in between.
 - (BOOL)isOpponentTurnInBotGame:(NSString *)fen {
-    if ((self.context != SFGameContextVsComputerOffline && self.context != SFGameContextOnlineLiveOrDaily) || !fen.length) return NO;
+    if (self.context != SFGameContextVsComputerOffline || !fen.length) return NO;
     if (!self.userSideKnown) {
         CH44ReconstructedModel *recon = [self.gameObj isKindOfClass:[CH44ReconstructedModel class]] ? (CH44ReconstructedModel *)self.gameObj : nil;
         UIView *a1 = recon ? [recon squareViewAtIndex:0] : nil;

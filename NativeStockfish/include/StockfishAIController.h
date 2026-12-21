@@ -6,18 +6,19 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Game context supplied by glue from the actual owning view-controller type.
-/// Offline contexts and explicitly identified online live/daily contexts are
-/// supported. Unknown contexts remain fail-closed. Online use is intended only
-/// for private matches where every participant agrees to engine assistance.
-/// Live/daily controllers must still be mapped accurately by glue; see
-/// StockfishAIController_CHGameGlue.
+/// Where the AI is allowed to play. Supplied by glue from the actual owning
+/// view-controller type. Anything other than the three offline contexts —
+/// including `SFGameContextUnknown` — refuses every search. Online live/daily
+/// controllers (those conforming to CHLiveChessClientDelegate in the recovered
+/// Chess.com headers: CHLiveGameViewController, CHDailyGameViewController,
+/// CHLegacyRCNGameViewController, …) must be mapped to
+/// SFGameContextOnlineLiveOrDaily by glue; see StockfishAIController_CHGameGlue.
 typedef NS_ENUM(NSInteger, SFGameContext) {
     SFGameContextUnknown = 0,
     SFGameContextVsComputerOffline,   // play vs computer, offline (eligible)
     SFGameContextPassAndPlay,         // two humans one device; either seat may be AI (eligible)
     SFGameContextAnalysisBoard,       // analysis board (eligible)
-    SFGameContextOnlineLiveOrDaily,   // live/daily/correspondence — private consensual use
+    SFGameContextOnlineLiveOrDaily,   // live/daily/correspondence — hard excluded
 };
 
 /// Which sides the AI controls. Both bits set = AI vs AI (pass-and-play).
@@ -145,7 +146,7 @@ typedef NS_OPTIONS(NSInteger, SFColorOptions) {
 
 /// Coach/hint analysis: search the current position for the side to move
 /// WITHOUT applying anything (the human plays the suggested move).
-/// Same context policy as gameplay; at most one search (AI or
+/// Same hard offline-context guard as gameplay; at most one search (AI or
 /// hint) owns the engine at a time — a busy engine completes with
 /// SFUCIClientErrorEngineBusy so the caller can retry on the next poll.
 /// Completion fires on the main queue; a superseded/cancelled analysis

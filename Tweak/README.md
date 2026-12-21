@@ -1,4 +1,4 @@
-# Chess44 AI tweak — injected dylib mod menu (offline + private matches)
+# Chess44 AI tweak — injected dylib mod menu (offline only)
 
 `CH44Tweak.mm` is an original, clean-room injected dynamic library for a
 **personally decrypted** copy of the Chess.com 4.10.44 app. It contains no
@@ -14,24 +14,22 @@ Chess.com code or assets. When loaded into the app process it:
   change, clears the board's allow-user flags for AI colors, and lets the
   app's own board animate/sound every engine move.
 
-## Game-context handling
+## Hard offline-only guard (by design)
 
-Context is detected per game from the board's responder chain **before** any
-engine search is created:
+Context is detected before any engine search is created by combining the board's responder chain with the actual owning view-controller hierarchy. The owner lookup walks the board view's ancestor chain and the containing window's child/presented/navigation/tab controllers; it is bounded and exception-safe:
 
 - Any controller conforming to `CHLiveChessClientDelegate`, or any
   `CHLiveGameViewController` / `CHDailyGameViewController` /
-  `CHLegacyRCNGameViewController` in the chain → **online context detected**.
+  `CHLegacyRCNGameViewController` in either chain → **online: refused**.
 - `CHAnalysisBoardViewController` → Analysis; `CHPassPlayGameViewController`
-  → Pass & Play; `CHComputerAnalyzableGameViewController` (and the generic
-  `CHGameViewController` after the live check) → vs. Computer (offline).
-- Anything else → **unknown: refused** (fail-closed).
+  → Pass & Play; a recognized offline game controller → vs. Computer.
+- Anything else → **unknown: refused** (fail-closed). The panel reports the
+  discovered owning-controller class chain to make misses diagnosable.
 
-`StockfishAIController` re-checks the context on every search. It supports
-identified offline contexts and identified online contexts, while `Unknown`
-continues to fail closed. Online engine assistance is intended only for private
-matches where every participant (including the opponent) has explicitly agreed.
-Do not use it in public, ranked, or otherwise non-consensual games.
+On top of that, `StockfishAIController` re-checks the context before every
+search and refuses `OnlineLiveOrDaily`/`Unknown`. This build deliberately does
+not enable engine assistance in Chess.com live/daily games, including private
+challenges; use a separate private chess app/build for engine-assisted matches.
 
 ## Engine
 
@@ -71,7 +69,7 @@ clang++ -target arm64-apple-ios17.0 -isysroot "$SDK" -O2 -std=c++17 -fobjc-arc \
    (needs `optool`; see the script header).
 3. Sign and install `Chess44-Mod.ipa` with your personal certificate
    (AltStore / Sideloadly / TrollStore).
-4. In the app, open an **offline** game (vs. Computer / Pass & Play /
+4. In the app, open a supported **offline** game (vs. Computer / Pass & Play /
    Analysis), tap **AI**, enable it, choose color/strength, close the panel
    and play your move — the engine replies through the normal animated path.
 
