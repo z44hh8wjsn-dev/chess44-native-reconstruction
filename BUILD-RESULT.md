@@ -511,3 +511,24 @@ Delivered as chat attachment (Chess44Tweak-M1.2.zip). UI only, hint logic = M1.1
   the bubble and springs to the 28pt card; closes back into the bubble.
 Device test pending: bubble visibly rotating/breathing, tap morphs capsule->card,
 drag still works, panel controls unchanged.
+
+---
+
+## Private-match compile prep — 2026-12-21
+- Source: chess44-source-private-match.zip (M1.2 + private-match patch). The zip was
+  missing `NativeStockfish/build-stockfish-ios.sh` (required by
+  `.github/workflows/build-tweak.yml`); restored verbatim from this repo's `main`,
+  the script that built `libstockfish.a` in the prior verified runs above.
+- Gate fix in `Tweak/CH44Tweak.mm`: the manager still refused
+  `SFGameContextOnlineLiveOrDaily` ("Hints are only available offline") even though
+  `StockfishAIController`, its header, and `Tweak/README.md` already allowed
+  identified online contexts. Now only `SFGameContextUnknown` refuses
+  (fail-closed); the online detail reads "private match (consensual use only)",
+  and the opponent-turn arrow suppression now also applies to the online context.
+  No other logic changed.
+- Build: `.github/workflows/build-tweak.yml` (macos-latest, arm64-apple-ios17.0,
+  Stockfish sf_19, ad-hoc codesign) — run pending push; artifacts
+  `Chess44Tweak-dylib` + `tweak-build-logs`.
+- Online use is intended only for private matches where every participant
+  (including the opponent) has explicitly agreed to engine assistance.
+  Do not use it in public, ranked, or otherwise non-consensual games.

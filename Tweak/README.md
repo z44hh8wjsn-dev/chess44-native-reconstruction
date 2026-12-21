@@ -1,4 +1,4 @@
-# Chess44 AI tweak — injected dylib mod menu (offline only)
+# Chess44 AI tweak — injected dylib mod menu (offline + private matches)
 
 `CH44Tweak.mm` is an original, clean-room injected dynamic library for a
 **personally decrypted** copy of the Chess.com 4.10.44 app. It contains no
@@ -14,23 +14,24 @@ Chess.com code or assets. When loaded into the app process it:
   change, clears the board's allow-user flags for AI colors, and lets the
   app's own board animate/sound every engine move.
 
-## Hard offline-only guard (by design)
+## Game-context handling
 
 Context is detected per game from the board's responder chain **before** any
 engine search is created:
 
 - Any controller conforming to `CHLiveChessClientDelegate`, or any
   `CHLiveGameViewController` / `CHDailyGameViewController` /
-  `CHLegacyRCNGameViewController` in the chain → **online: refused**.
+  `CHLegacyRCNGameViewController` in the chain → **online context detected**.
 - `CHAnalysisBoardViewController` → Analysis; `CHPassPlayGameViewController`
   → Pass & Play; `CHComputerAnalyzableGameViewController` (and the generic
   `CHGameViewController` after the live check) → vs. Computer (offline).
 - Anything else → **unknown: refused** (fail-closed).
 
-On top of that, `StockfishAIController` itself re-checks the context on every
-search and refuses `OnlineLiveOrDaily`/`Unknown`. Auto-playing moves in
-online ranked/live/daily games would be covert engine assistance against a
-real opponent; that is neither supported nor enabled anywhere in this code.
+`StockfishAIController` re-checks the context on every search. It supports
+identified offline contexts and identified online contexts, while `Unknown`
+continues to fail closed. Online engine assistance is intended only for private
+matches where every participant (including the opponent) has explicitly agreed.
+Do not use it in public, ranked, or otherwise non-consensual games.
 
 ## Engine
 

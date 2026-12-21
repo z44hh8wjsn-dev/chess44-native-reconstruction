@@ -1,4 +1,4 @@
-# Build the Chess44 AI tweak dylib (offline-only injected mod for a locally
+# Build the Chess44 AI tweak dylib (personal injected mod for a locally
 # decrypted, locally re-signed copy of the Chess.com 4.10.44 app).
 #
 # Builds official Stockfish sf_19 for arm64-apple-ios17.0, compiles

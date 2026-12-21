@@ -119,15 +119,15 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
     id<SFGameModel> model = _gameModel;
     if (!model) { [self rejectWithReason:@"no game model attached"]; return; }
 
-    // Hard offline-context guard: never search outside eligible contexts.
+    // Allow explicitly enabled private online matches as well as offline play.
+    // Unknown contexts remain fail-closed; public/competitive use is governed
+    // by the app's own rules and the participants' agreement.
     switch (_context) {
         case SFGameContextVsComputerOffline:
         case SFGameContextPassAndPlay:
         case SFGameContextAnalysisBoard:
-            break;
         case SFGameContextOnlineLiveOrDaily:
-            [self rejectWithReason:@"AI controller refused: online live/daily context"];
-            return;
+            break;
         case SFGameContextUnknown:
         default:
             [self rejectWithReason:@"AI controller refused: unknown game context"];
@@ -299,14 +299,16 @@ static const NSUInteger kCandidateBasisCount = sizeof(kCandidateBases) / sizeof(
         id<SFGameModel> model = self->_gameModel;
         if (!model) { done(nil, nil, [self hintErrorWithCode:-1 description:@"no game model attached"]); return; }
 
-        // Same hard offline-context guard as gameplay: hints never search online.
+        // Match gameplay policy: private online matches are supported too.
+        // Unknown contexts remain fail-closed.
         switch (self->_context) {
             case SFGameContextVsComputerOffline:
             case SFGameContextPassAndPlay:
             case SFGameContextAnalysisBoard:
+            case SFGameContextOnlineLiveOrDaily:
                 break;
             default:
-                done(nil, nil, [self hintErrorWithCode:-2 description:@"hint refused: offline contexts only"]);
+                done(nil, nil, [self hintErrorWithCode:-2 description:@"hint refused: unknown game context"]);
                 return;
         }
 

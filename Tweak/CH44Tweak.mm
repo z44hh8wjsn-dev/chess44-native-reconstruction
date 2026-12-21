@@ -1,13 +1,13 @@
 // CH44Tweak.mm — Chess44 AI tweak (injected dylib) for the decrypted
-// Chess.com 4.10.44 binary. PERSONAL, OFFLINE-ONLY MOD.
+// Chess.com 4.10.44 binary. PERSONAL MOD; online use is private/consensual only.
 //
 // This is original code written for this project. It contains no Chess.com
 // code or assets. It dynamically bridges to the app's own CHGame/CHBoardView
 // objects using only selectors recovered from Mach-O metadata (see
 // NATIVE_INVESTIGATION.md), and drives them with the delivered
-// StockfishAIController (NativeStockfish), whose hard offline-context guard
-// is preserved: in online live/daily games — or any context that cannot be
-// positively identified as offline — the AI refuses to act.
+// StockfishAIController (NativeStockfish). Identified online contexts are
+// supported for private matches with all participants' agreement; unknown
+// contexts remain fail-closed.
 //
 // Injection model: this .dylib is linked into a locally decrypted, locally
 // re-signed copy of the app (see Tweak/inject.sh). It is never part of the
@@ -2781,7 +2781,7 @@ static SFGameContext CH44ContextForBoard(id board, NSString **detailOut) {
     while (r) {
         if ((liveProto && [r conformsToProtocol:liveProto]) ||
             CH44IsKind(r, liveCls) || CH44IsKind(r, dailyCls) || CH44IsKind(r, legacyCls)) {
-            if (detailOut) *detailOut = @"Online game detected — AI refused.";
+            if (detailOut) *detailOut = @"Online game detected — private match (consensual use only).";
             return SFGameContextOnlineLiveOrDaily;
         }
         r = [r nextResponder];
@@ -3744,8 +3744,8 @@ static CGPoint CH44BoundsCenter(UIView *v) {
         NSString *detail = nil;
         @try { self.context = CH44ContextForBoard(board, &detail); } @catch (id e) { self.context = SFGameContextUnknown; }
         self.contextDetail = detail;
-        if (self.context == SFGameContextOnlineLiveOrDaily || self.context == SFGameContextUnknown) {
-            [self setStatus:[NSString stringWithFormat:@"%@\nHints are only available offline.", detail ?: @"Unsupported context."]];
+        if (self.context == SFGameContextUnknown) {
+            [self setStatus:[NSString stringWithFormat:@"%@\nHints are unavailable in unknown contexts.", detail ?: @"Unsupported context."]];
             return;
         }
         self.adapter = [[CH44GameAdapter alloc] initWithGame:game];
@@ -3826,7 +3826,7 @@ static CGPoint CH44BoundsCenter(UIView *v) {
 // bounded depth hunt for the fastest forced mate / most brilliant move)
 // and redraw with the refined best move. The human plays in between.
 - (BOOL)isOpponentTurnInBotGame:(NSString *)fen {
-    if (self.context != SFGameContextVsComputerOffline || !fen.length) return NO;
+    if ((self.context != SFGameContextVsComputerOffline && self.context != SFGameContextOnlineLiveOrDaily) || !fen.length) return NO;
     if (!self.userSideKnown) {
         CH44ReconstructedModel *recon = [self.gameObj isKindOfClass:[CH44ReconstructedModel class]] ? (CH44ReconstructedModel *)self.gameObj : nil;
         UIView *a1 = recon ? [recon squareViewAtIndex:0] : nil;

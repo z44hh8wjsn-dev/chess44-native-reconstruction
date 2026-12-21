@@ -12,7 +12,7 @@
 # The output IPA is UNSIGNED and must be signed with your own certificate
 # (AltStore / Sideloadly / TrollStore / Xcode personal team) before install.
 # Do not redistribute the output IPA: it contains Chess.com's binary.
-# The tweak itself is offline-only (see Tweak/README.md).
+# Online engine use is for private consensual matches only (see Tweak/README.md).
 
 set -euo pipefail
 
@@ -58,7 +58,7 @@ Next steps:
      used — this only works on your own decrypted, re-signed copy.
   2. Open Chess.com, start an OFFLINE game (Play vs Computer, Pass & Play,
      or Analysis), tap the green "AI" button, enable AI, pick a side.
-  3. In online live/daily games the menu will refuse to activate by design.
+  3. Online live/daily contexts are supported only for private consensual matches.
 
 Do not redistribute $IPA_OUT or the decrypted IPA it was made from.
 EOF
