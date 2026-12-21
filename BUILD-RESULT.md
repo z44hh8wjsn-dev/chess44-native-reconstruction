@@ -527,8 +527,17 @@ drag still works, panel controls unchanged.
   and the opponent-turn arrow suppression now also applies to the online context.
   No other logic changed.
 - Build: `.github/workflows/build-tweak.yml` (macos-latest, arm64-apple-ios17.0,
-  Stockfish sf_19, ad-hoc codesign) — run pending push; artifacts
-  `Chess44Tweak-dylib` + `tweak-build-logs`.
+  Stockfish sf_19, ad-hoc codesign); artifacts `Chess44Tweak-dylib` + `tweak-build-logs`.
 - Online use is intended only for private matches where every participant
   (including the opponent) has explicitly agreed to engine assistance.
   Do not use it in public, ranked, or otherwise non-consensual games.
+- RESULT 2026-12-21: commit `40185a3`, build-tweak run 50727663925 **SUCCESS**
+  (job ~1 min on macos-latest, Xcode 26.6 / iPhoneOS 26.5 SDK). Artifact
+  `Chess44Tweak-dylib` id 17406174020 (79,172,310 B zip; `Chess44Tweak.dylib`
+  99,846,752 B) — Mach-O 64-bit arm64, `@rpath/Chess44Tweak.dylib`, ad-hoc
+  signature OK (CodeDirectory v20400, flags 0x2 adhoc). Stockfish sf_19 built
+  for arm64-apple-ios17.0 (25 objects, `Stockfish::UCIEngine::loop` symbol
+  present); tweak compile had warnings only (deprecated `windows`, one retain
+  cycle). Non-tweak workflow runs for the same SHA were cancelled.
+  Device test pending: offline bot/pass&play regression + private consensual
+  online match (hints only on your turn; unknown contexts still refuse).
